@@ -65,6 +65,29 @@ public final class BodyGeometry {
         return box != null && boxInsideZone(box, zone);
     }
 
+    /**
+     * Whether a real body box reaches a cell that is grid-adjacent to {@code from}.
+     *
+     * <p>This is the encounter's own movement rule - four horizontal directions and at most one cell
+     * up or down - asked of the body instead of one cell. A body wider than a cell (a size 4 slime is
+     * 2.08 blocks wide) can touch a neighbouring cell while its own foot cell is two columns away;
+     * a body standing on the diagonal touches none of the four orthogonal cells and stays out of
+     * reach, exactly as the one-cell rule intends. Nothing is written here: the caller decides what a
+     * reachable body means for its own action.</p>
+     */
+    public static boolean touchesAdjacentCell(GridPos from, AABB box) {
+        if (from == null || box == null) return false;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int[] step : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                int x = from.x() + step[0];
+                int y = from.y() + dy;
+                int z = from.z() + step[1];
+                if (new AABB(x, y, z, x + 1.0D, y + 1.0D, z + 1.0D).intersects(box)) return true;
+            }
+        }
+        return false;
+    }
+
     /** Whether every cell the swept body can touch belongs to the battlefield. */
     public static boolean sweptInsideZone(LivingEntity body, Vec3 from, Vec3 to, Predicate<GridPos> zone) {
         if (zone == null) return true;

@@ -9,7 +9,7 @@
 
 ## 当前源码树
 
-当前工作树的 `mod_version` 是 **0.35.0**，包含唤魔者的原生尖牙、召唤恼鬼和恼鬼独立冲锋战术适配；0.34.0 已作为 Beta 发布的潜影贝与旋风人内容继续包含在同一制品。[更新记录](CHANGELOG.md#0350--evoker-and-vex-encounter-ai)
+当前工作树的 `mod_version` 是 **0.35.1**，包含唤魔者的原生尖牙、召唤恼鬼和恼鬼独立冲锋战术适配；0.34.0 已作为 Beta 发布的潜影贝与旋风人内容继续包含在同一制品。0.35.1 修正了玩家与同伴针对大型史莱姆的近战目标判定：目标真实身体伸入相邻格时不再被脚格判定拒绝。[更新记录](CHANGELOG.md#0351--melee-reaches-a-slimers-real-body)
 
 网络协议：主协议 **Tactical 13**、独立技能通道 **Skill 4**、战斗记录通道 **BattleLog 2**，与 0.33.0 相同。客户端与服务端应使用同一版本；协议号相同不代表已验证跨版本兼容。较旧的协议（0.32.0 为 `12`，0.23.1 为 `8` / `3`）会在通道协商时被拒绝。
 
@@ -86,7 +86,7 @@ python -m unittest discover -s tools -p test_release_pipeline.py -v
 python tools/check_release.py
 ```
 
-0.35.0 的构建记录为 `:common:test` **114** 项与 `:neoforge-1.21.1:test` **903** 项 Java 测试（合计 **1,017**），零失败、错误或跳过；另有 **58** 项离线发布辅助测试与打包门通过。构建、打包检查、服务端无头夹具与开发源集真实客户端通过都**不**等于成品 JAR 或测试安装已独立运行。历史各版本的验证范围见 [docs/validation](docs/validation) 和 [更新记录](CHANGELOG.md)。
+0.35.1 的构建记录为 `:common:test` **114** 项与 `:neoforge-1.21.1:test` **910** 项 Java 测试（合计 **1,024**），零失败、错误或跳过；另有 **58** 项离线发布辅助测试与打包门通过。构建、打包检查、服务端无头夹具与开发源集真实客户端通过都**不**等于成品 JAR 或测试安装已独立运行。历史各版本的验证范围见 [docs/validation](docs/validation) 和 [更新记录](CHANGELOG.md)。
 
 ## 许可
 

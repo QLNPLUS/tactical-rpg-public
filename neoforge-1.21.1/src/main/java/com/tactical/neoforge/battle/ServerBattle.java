@@ -2676,7 +2676,7 @@ public final class ServerBattle {
 
     private void tryMeleeAttack(PlayerMember member, EnemyState enemy) {
         PlayerParticipant state = member.state;
-        if (!inMeleeRange(state.cell(), enemy.cell)) {
+        if (!inMeleeRange(state.cell(), enemy.cell) && !targetBodyAdjacent(state.cell(), enemy.mob)) {
             reject(BattleText.translatable(BattleText.KEY_REJECT_MELEE_RANGE));
             return;
         }
@@ -2685,7 +2685,7 @@ public final class ServerBattle {
             reject(BattleText.translatable(BattleText.KEY_AP_NOT_ENOUGH));
             return;
         }
-        if (!hasLineOfSight(state.cell(), enemy.cell, member.entity)) { reject(BattleText.translatable(BattleText.KEY_REJECT_BLOCKED)); return; }
+        if (!meleeLineOfSight(member.entity, state.cell(), enemy)) { reject(BattleText.translatable(BattleText.KEY_REJECT_BLOCKED)); return; }
         faceDirection(member.entity, enemy.cell);
         sendPlayerMotion(member, List.of());
         journal.record("attack", BattleText.translatable(BattleText.KEY_ATTACK_MELEE,
@@ -11813,7 +11813,8 @@ public final class ServerBattle {
                 || target.level() != level || !opposed(companion, target)
                 || companion.getAttribute(Attributes.ATTACK_DAMAGE) == null
                 || !companionAllows(state, CompanionAbility.ATTACK)) return false;
-        return inMeleeRange(state.cell, victim.cell) && hasLineOfSight(state.cell, victim.cell, companion);
+        return (inMeleeRange(state.cell, victim.cell) || targetBodyAdjacent(state.cell, target))
+                && meleeLineOfSight(companion, state.cell, victim);
     }
 
     /** Companion ATTACK is native melee even when an adapter's mob happens to hold a ranged item. */
@@ -12116,7 +12117,7 @@ public final class ServerBattle {
         if (target == null || target == companion || target.side == BattleSide.PLAYER
                 || !target.mob.isAlive() || target.mob.isRemoved()
                 || !opposed(companion.mob, target.mob)) return;
-        if (!inMeleeRange(companion.cell, target.cell)) {
+        if (!inMeleeRange(companion.cell, target.cell) && !targetBodyAdjacent(companion.cell, target.mob)) {
             reject(BattleText.translatable(BattleText.KEY_REJECT_MELEE_RANGE));
             return;
         }
@@ -12125,7 +12126,7 @@ public final class ServerBattle {
             reject(BattleText.translatable(BattleText.KEY_AP_NOT_ENOUGH));
             return;
         }
-        if (!hasLineOfSight(companion.cell, target.cell, companion.mob)) {
+        if (!meleeLineOfSight(companion.mob, companion.cell, target)) {
             reject(BattleText.translatable(BattleText.KEY_REJECT_BLOCKED));
             return;
         }
@@ -12765,6 +12766,31 @@ public final class ServerBattle {
     }
 
     /**
+     * Whether the target's real body reaches a cell adjacent to this actor's cell.
+     *
+     * <p>The target side of a melee is not decided by its foot cell alone. A size 4 slime is 2.08 blocks
+     * wide and a body admitted from a fractional position keeps that exact offset, so its foot cell can sit
+     * two columns away while its body visibly covers the neighbouring one. Grid adjacency alone then refuses
+     * an attack that really touches it. The same geometry decides a normal body exactly as before: a
+     * one-cell-wide target on the diagonal touches none of the orthogonal neighbours and stays out of reach.</p>
+     */
+    private static boolean targetBodyAdjacent(GridPos from, LivingEntity target) {
+        return target != null && BodyGeometry.touchesAdjacentCell(from, target.getHitbox());
+    }
+
+    /**
+     * The line of sight that belongs to the branch which admitted this melee.
+     *
+     * <p>The grid branch keeps its original from-cell to target-cell clip. The real-body branch asks from the
+     * caster's own eye to the target's own eye, because the foot-cell centre it never reached is not the point
+     * the player is looking at.</p>
+     */
+    private boolean meleeLineOfSight(LivingEntity caster, GridPos from, EnemyState enemy) {
+        if (inMeleeRange(from, enemy.cell)) return hasLineOfSight(from, enemy.cell, caster);
+        return realEyeLineOfSight(centerOf(from), caster, enemy.mob);
+    }
+
+    /**
      * Authoritative line of sight for one viewer.
      *
      * <p>The viewer is mandatory: {@code CollisionContext.of(null)} builds a context whose
@@ -12827,8 +12853,15 @@ public final class ServerBattle {
             PlayerMember member = member(player);
             if (member == null || from == null) return refusal(SkillText.KEY_REJECT_NOT_IN_BATTLE);
             int kind = weaponKind(player);
-            if (kind == 0) return inMeleeRange(from,to) && hasLineOfSight(from,to,caster)
-                    ? allowedAttack() : refusal(SkillText.KEY_REJECT_MELEE_BLOCKED);
+            if (kind == 0) {
+                EnemyState enemy = enemies.get(target.getUUID());
+                boolean bodyBranch = enemy != null && enemy.mob == target;
+                boolean reach = inMeleeRange(from,to)
+                        || (bodyBranch && targetBodyAdjacent(from, target));
+                boolean sight = bodyBranch ? meleeLineOfSight(caster, from, enemy)
+                        : hasLineOfSight(from,to,caster);
+                return reach && sight ? allowedAttack() : refusal(SkillText.KEY_REJECT_MELEE_BLOCKED);
+            }
             if (Math.hypot(from.x()-to.x(),from.z()-to.z()) > weaponRange(from, to, kind)+.001)
                 return refusal(SkillText.KEY_REJECT_OUT_OF_RANGE);
             ItemStack weapon = player.getMainHandItem();
@@ -14451,6 +14484,12 @@ public final class ServerBattle {
     int fixtureMemberPaid(ServerPlayer player) {
         PlayerParticipant state = memberState(player);
         return state == null ? -1 : state.paidActions();
+    }
+
+    /** Fixture-only: the live pool of this member, read back for the same action that just spent it. */
+    int fixtureMemberAp(ServerPlayer player) {
+        PlayerParticipant state = memberState(player);
+        return state == null ? -1 : state.ap();
     }
 
     EnemyView fixtureEnemy(UUID id) {

@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.35.1 — Melee reaches a slime's real body
+
+**Fix.** A size 3 or larger slime covers the cell beside its own foot cell while standing two cells from the player's own cell, so the foot-cell-only target test refused an attack that visibly touched it. The player and companion melee target checks now also accept a target whose real hit box reaches an orthogonally adjacent cell, and that branch asks the line of sight from the caster's real eye to the target's real eye. The original grid branch is unchanged: a one-cell body two cells away, a diagonal target, and a body that is not a participant all keep their old refusal, and the native attack still decides the hit and the charge.
+
+**Verification:** **1,024** Java tests (common **114** + NeoForge **910**) pass with zero failures, errors or skips, including seven new geometry cases and the summed release-tool gate. The slime dedicated-server fixture passed **1,752** checks on the final build: the wide body's foot cell is not grid-adjacent, its real body covers the neighbour, the preview admits it, a one-cell body two cells away is refused, a wide body two cells diagonally away is refused, and one real commit damaged it (16.0 → 15.7504), counted exactly one paid action and spent the member's own pool (100 → 90). A real GLFW client against a dedicated server on port 25569 aimed at a size 4 slime two cells away: the aim panel named `WideMelee`, one left click spent 10 AP (100 → 90), `actionCount` became 1 and the slime's health went 20.0 → 18.8, while the other participant's 8.0 was untouched. The frame `evidence/release-0351/aim-wide.png` was saved; the image channel still returned a placeholder, so **no visual review is claimed** and its readability awaits the owner.
+
 ## 0.35.0 — Evoker and Vex encounter AI
 
 **Status: Verified release candidate.** Builds for Minecraft 1.21.1 with NeoForge 21.1.216 and JDK 21 as the baseline. The published artifact is the workflow-built `tactical-neoforge-1.21.1-0.35.0.jar` for this source commit; its exact SHA-256 is recorded in that workflow run's receipt, so this chapter never claims a digest a rebuild could change. The local packaging candidate is the same 937 entries with only CRLF/LF resource differences (2,761,639 bytes, `20d7701…`). Tactical **13**, Skill **4** and BattleLog **2** are unchanged.

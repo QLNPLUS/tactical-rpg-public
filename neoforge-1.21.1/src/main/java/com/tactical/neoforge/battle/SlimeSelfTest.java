@@ -1,6 +1,7 @@
 package com.tactical.neoforge.battle;
 
 import com.mojang.authlib.GameProfile;
+import com.tactical.core.grid.GridMovementRules;
 import com.tactical.core.grid.GridPos;
 import com.tactical.neoforge.Tactical;
 import com.tactical.neoforge.TacticalConfig;
@@ -136,7 +137,9 @@ public final class SlimeSelfTest {
             SlimeSelfTest::splitActingParentDiesOnce,
             SlimeSelfTest::magmaCubeNativeSplit,
             SlimeSelfTest::splitChildFirstOwnTurn,
-            SlimeSelfTest::splitParentSubstituteRefused);
+            SlimeSelfTest::splitParentSubstituteRefused,
+            // D: the target side of one melee - a wide body that covers the neighbouring cell.
+            SlimeSelfTest::playerMeleeTargetsTheRealWideBody);
     private static ServerLevel level;
     private static BlockPos origin;
     private static ServerPlayer owner;
@@ -157,6 +160,12 @@ public final class SlimeSelfTest {
     /** Real server ticks since startup; unlike {@link #ticks} this counts waiting callbacks too. */
     private static int worldTicks;
     private static Runnable afterWait;
+
+    /** D: the wide body the player-melee stage really attacks, and the two readings before that attack. */
+    private static Slime meleeReachTarget;
+    private static float meleeReachHealthBefore;
+    private static int meleeReachPaidBefore;
+    private static int meleeReachGuard;
 
     /** Fixture lever: refuse the native damage of a slime contact, to prove a cancelled hit is free. */
     private static boolean cancelNativeContact;
@@ -4131,6 +4140,88 @@ public final class SlimeSelfTest {
                 "each a world-registered, admitted body: " + children.size() + " of " + born);
         check(battle.fixtureSplitPending() == 0, "and the wait closed normally, without an exception");
         purgeAll();
+    }
+
+    /**
+     * D: the target side of one melee.
+     *
+     * <p>A size 4 body standing two cells from the owner's own cell still covers the cell beside it, so the
+     * real-body rule admits the attack that foot-cell adjacency refused. A one-cell body at the same distance
+     * stays refused, a wide body two cells diagonally away stays refused, and the admitted attack really lands:
+     * one native hit, one paid action and a really smaller pool.</p>
+     */
+    private static void playerMeleeTargetsTheRealWideBody() {
+        purgeAll();
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -6; z <= 6; z++) {
+                block(x, -1, z, Blocks.STONE);
+                for (int y = 0; y < 4; y++) block(x, y, z, Blocks.AIR);
+            }
+        }
+        // Feet cells: the wide body at (-2, 0, 0) and a plain zombie at (0, 0, -2); the owner stands at (0, 0, 0).
+        Slime wide = spawn(EntityType.SLIME, -2, 0, 0, 4);
+        Zombie plain = spawn(EntityType.ZOMBIE, 0, 0, -2, 1);
+        owner.setPos(origin.getX() + 0.5D, origin.getY(), origin.getZ() + 0.5D);
+        owner.setHealth(owner.getMaxHealth());
+        owner.invulnerableTime = 0;
+        purgeForeignMonsters();
+        check(BattleManager.start(owner, true), "the melee-reach encounter starts");
+        battle = BattleManager.current();
+        ServerBattle.EnemyView wideView = battle.fixtureEnemy(wide.getUUID());
+        check(wideView != null && wideView.slime() != null, "the wide body was admitted on its real node");
+        GridPos here = cell(0, 0, 0);
+        check(!GridMovementRules.canStep(here, wideView.cell()),
+                "fixture precondition: foot-cell adjacency really refuses this pair: " + wideView.cell());
+        check(BodyGeometry.touchesAdjacentCell(here, wide.getHitbox()),
+                "fixture precondition: its real body covers the cell beside the owner");
+        check(battle.commandAttackAllowed(owner, wide),
+                "a wide body whose body reaches the neighbour is a legal melee target");
+        ServerBattle.EnemyView plainView = battle.fixtureEnemy(plain.getUUID());
+        check(plainView != null, "the one-cell body was admitted at the same distance");
+        check(!battle.commandAttackAllowed(owner, plain),
+                "a one-cell body two cells away keeps the old refusal");
+        wide.setPos(origin.getX() + 2.5D, origin.getY(), origin.getZ() + 2.5D);
+        check(!battle.commandAttackAllowed(owner, wide),
+                "a wide body two cells diagonally away stays refused");
+        wide.setPos(origin.getX() - 1.5D, origin.getY(), origin.getZ() + 0.5D);
+        check(battle.commandAttackAllowed(owner, wide), "the orthogonal position is legal again");
+        check(battle.fixtureEnemyPool(wide.getUUID(), 0)
+                        && battle.fixtureEnemyPool(plain.getUUID(), 0),
+                "both bodies are given no pool so their own turns cannot move them");
+        meleeReachTarget = wide;
+        meleeReachHealthBefore = wide.getHealth();
+        meleeReachPaidBefore = battle.fixtureMemberPaid(owner);
+        meleeReachGuard = 0;
+        await(1, SlimeSelfTest::watchPlayerMeleeReach);
+    }
+
+    /** Wait for the owner's own turn, then commit exactly one real melee against the wide body. */
+    private static void watchPlayerMeleeReach() {
+        if (meleeReachTarget == null) return;
+        if (meleeReachGuard++ > 800) {
+            check(false, "the player's melee turn really resolved");
+            return;
+        }
+        if (battle == null || battle.finished()) {
+            check(false, "the melee-reach encounter is still live");
+            return;
+        }
+        if (!battle.isPlayerTurnNow() || battle.isBusy()) {
+            await(1, SlimeSelfTest::watchPlayerMeleeReach);
+            return;
+        }
+        check(battle.commandAttackAllowed(owner, meleeReachTarget),
+                "the preview is still legal on the real turn");
+        int apBefore = battle.fixtureMemberAp(owner);
+        BattleManager.attack(owner, meleeReachTarget.getUUID());
+        check(meleeReachTarget.getHealth() < meleeReachHealthBefore,
+                "the native attack really damaged the wide body: " + meleeReachHealthBefore + " -> "
+                        + meleeReachTarget.getHealth());
+        check(battle.fixtureMemberPaid(owner) == meleeReachPaidBefore + 1,
+                "exactly one paid action was counted: " + battle.fixtureMemberPaid(owner));
+        check(battle.fixtureMemberAp(owner) < apBefore,
+                "the member's own pool really paid: " + apBefore + " -> " + battle.fixtureMemberAp(owner));
+        meleeReachTarget = null;
     }
 
     /** Every live body of this family in the fixture's own area, including ones the exclusion moved out. */
