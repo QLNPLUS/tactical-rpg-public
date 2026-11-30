@@ -49,6 +49,12 @@ public final class TacticalConfig {
     public final ModConfigSpec.IntValue breezeWindChargeApCost;
     /** Base price of one native breeze long jump: this ruleset's value, not a vanilla fact. */
     public final ModConfigSpec.IntValue breezeJumpApCost;
+    /** Base AP for one native Evoker fang cast. */
+    public final ModConfigSpec.IntValue evokerFangsApCost;
+    /** Base AP for one native Evoker vex summon batch. */
+    public final ModConfigSpec.IntValue evokerSummonVexApCost;
+    /** Base AP for one vex charge: the native charge attack of a vex this encounter holds. */
+    public final ModConfigSpec.IntValue vexChargeApCost;
     public final ModConfigSpec.IntValue witchDrinkApCost;
     public final ModConfigSpec.IntValue witchThrowApCost;
     public final ModConfigSpec.IntValue witchDrinkCooldownTurns;
@@ -146,6 +152,16 @@ public final class TacticalConfig {
                 .defineInRange("windChargeCost", com.tactical.core.combat.BreezeRules.WIND_CHARGE_COST, 1, 1_000_000);
         breezeJumpApCost = builder.comment("Base AP cost of one native breeze long jump, paid from the jumping breeze only. It shares the same successful-action surcharge and is charged once, at the first real displacement; a jump refused before take-off is free.")
                 .defineInRange("jumpCost", com.tactical.core.combat.BreezeRules.JUMP_COST, 1, 1_000_000);
+        builder.pop();
+        builder.push("evoker");
+        evokerFangsApCost = builder.comment("Base AP cost of one native Evoker fang cast. A cast that creates at least one accepted fang pays the successful-action surcharge once.")
+                .defineInRange("fangsCost", com.tactical.core.combat.BattleRules.EVOKER_FANGS_COST, 1, 1_000_000);
+        evokerSummonVexApCost = builder.comment("Base AP cost of one native Evoker vex summon. A cast that registers at least one child pays the successful-action surcharge once; a cast every candidate of which was refused pays nothing.")
+                .defineInRange("summonVexCost", com.tactical.core.combat.BattleRules.EVOKER_SUMMON_VEX_COST, 1, 1_000_000);
+        builder.pop();
+        builder.push("vex");
+        vexChargeApCost = builder.comment("Base AP cost of one vex charge. The first legal real displacement commits it once; an interruption after take-off never refunds it, and a charge refused before take-off costs nothing.")
+                .defineInRange("chargeCost", com.tactical.core.combat.BattleRules.VEX_CHARGE_COST, 1, 1_000_000);
         builder.pop();
         builder.push("witch");
         witchDrinkApCost = builder.comment("Base AP cost of one witch self-drink; it shares the same successful-action surcharge as other main actions and is not a player item cost.")

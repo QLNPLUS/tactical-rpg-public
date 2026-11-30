@@ -77,6 +77,11 @@ public final class TacticalAiRegistry {
                 ignored -> new GuardianTacticalAi());
         register(ResourceLocation.withDefaultNamespace("elder_guardian"), EntityType.ELDER_GUARDIAN,
                 ignored -> new GuardianTacticalAi());
+        register(ResourceLocation.withDefaultNamespace("evoker"), EntityType.EVOKER,
+                ignored -> new EvokerTacticalAi());
+        // Exact type only: a vex is the one body whose own charge attack is a real native flight with a native
+        // contact check, and no other monster may inherit it by sharing a superclass.
+        register(ResourceLocation.withDefaultNamespace("vex"), EntityType.VEX, ignored -> new VexTacticalAi());
     }
 
     private TacticalAiRegistry() { }

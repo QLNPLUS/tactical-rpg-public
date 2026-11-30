@@ -153,6 +153,23 @@ public final class BattleText {
     public static final String KEY_ENEMY_BREEZE_NO_JUMP = "tactical.journal.enemy.breeze_no_jump";
     /** A native long jump really landed at that cell. */
     public static final String KEY_ENEMY_BREEZE_JUMP = "tactical.journal.enemy.breeze_jump";
+    public static final String KEY_ENEMY_EVOKER_FANGS_CHARGE = "tactical.journal.enemy.evoker_fangs_charge";
+    public static final String KEY_ATTACK_EVOKER_FANGS = "tactical.journal.attack.evoker_fangs";
+    public static final String KEY_ENEMY_EVOKER_FANGS_CANCELLED = "tactical.journal.enemy.evoker_fangs_cancelled";
+    /** The caster began its native vex summon; the argument is the opponent it was aimed at. */
+    public static final String KEY_ENEMY_EVOKER_SUMMON_CHARGE = "tactical.journal.enemy.evoker_summon_charge";
+    /** One whole batch was registered; the second argument is the number of children this encounter took in. */
+    public static final String KEY_ATTACK_EVOKER_SUMMON = "tactical.journal.attack.evoker_summon";
+    /** No child was registered: the release produced nothing this encounter could take, and nothing was charged. */
+    public static final String KEY_ENEMY_EVOKER_SUMMON_CANCELLED = "tactical.journal.enemy.evoker_summon_cancelled";
+    /** One vex began its own native charge at the opponent this turn locked. */
+    public static final String KEY_ENEMY_VEX_CHARGE = "tactical.journal.enemy.vex_charge";
+    /** That vex really left its feet: the one paid take-off of the flight. */
+    public static final String KEY_ATTACK_VEX_CHARGE = "tactical.journal.attack.vex_charge";
+    /** The charge was given up before or after its take-off without a second settlement of its own. */
+    public static final String KEY_ENEMY_VEX_CHARGE_CANCELLED = "tactical.journal.enemy.vex_charge_cancelled";
+    /** The body could not start its charge at all, so nothing was spent. */
+    public static final String KEY_ENEMY_NO_VEX_CHARGE = "tactical.journal.enemy.vex_no_charge";
     /** Prefix of the potion names a witch row carries as an argument, e.g. {@code tactical.brew.healing}. */
     public static final String BREW_PREFIX = "tactical.brew.";
     public static final String KEY_ENEMY_FLIGHT_MOVE = "tactical.journal.enemy.flight_move";

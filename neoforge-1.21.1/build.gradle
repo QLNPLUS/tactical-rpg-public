@@ -193,6 +193,28 @@ neoForge {
             systemProperty 'tactical.selftest', 'guardian'
             systemProperty 'tactical.dev.trace', 'true'
         }
+        // Evoker summon fixture: own throwaway world and ephemeral port. A real native summon goal, real children
+        // born at vanilla's own points and admitted as their own roster units, a real join refusal, a real throw
+        // inside the batch, a real caster death, the real limited-life counter and the real end-of-encounter cleanup
+        // are only decidable on a booted server.
+        serverEvokerSummonTest {
+            server()
+            gameDirectory = file('run-server-evoker-summon-test')
+            programArguments.addAll '--nogui', '--port', '0'
+            systemProperty 'tactical.selftest', 'evoker_summon'
+            systemProperty 'tactical.dev.trace', 'true'
+        }
+        // Vex charge fixture: own throwaway world and ephemeral port. A real native charge goal, a real driven frame
+        // of the body's own slide controller and travel, a real native contact on the member, a walled channel, an
+        // unaffordable quote, a body entering the corridor after take-off and a second live encounter are only
+        // decidable on a booted server.
+        serverVexChargeTest {
+            server()
+            gameDirectory = file('run-server-vex-charge-test')
+            programArguments.addAll '--nogui', '--port', '0'
+            systemProperty 'tactical.selftest', 'vex_charge'
+            systemProperty 'tactical.dev.trace', 'true'
+        }
         // Shulker fixture: own throwaway world and ephemeral port. A real floor/wall/ceiling attachment, a real
         // closed-shell arrow refusal, a real native relocation with its event veto, a real native bullet and the
         // native levitation translation are only decidable on a booted server.

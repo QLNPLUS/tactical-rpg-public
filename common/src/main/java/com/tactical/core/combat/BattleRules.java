@@ -60,6 +60,44 @@ public final class BattleRules {
      * native parts leave both the AP pool and the paid-action count untouched.</p>
      */
     public static final int GUARDIAN_BEAM_COST = 20;
+    /** Base AP for one accepted Evoker fang cast, regardless of the number of fangs. */
+    public static final int EVOKER_FANGS_COST = 20;
+    /** Horizontal targeting limit, from the last native fang at 16 × 1.25 blocks. */
+    public static final double EVOKER_FANGS_RANGE = 20.0D;
+    /**
+     * Base AP for one vex summon batch, regardless of how many of the three native candidates really joined.
+     *
+     * <p>Vanilla's own summon spell creates up to three vexes from one cast and pays one gesture, so the price
+     * belongs to the batch: at least one registered child owes it exactly once, and a release every candidate of
+     * which was refused owes nothing. The number is this ruleset's value, not a vanilla fact.</p>
+     */
+    public static final int EVOKER_SUMMON_VEX_COST = 30;
+    /**
+     * How many living summons one evoker may hold in this encounter at once.
+     *
+     * <p>This is vanilla's own batch size, used as this ruleset's per-parent ceiling: one cast is one batch, so an
+     * encounter never stacks a second batch on a body that still has three children standing.</p>
+     */
+    public static final int EVOKER_SUMMON_VEX_BATCH = 3;
+    /**
+     * Base price of one vex charge: this ruleset's value, not a vanilla fact.
+     *
+     * <p>Vanilla's charge goal is free and randomly scheduled; an encounter spends one main action on it, so it
+     * shares the same successful-action surcharge as every other main action. The price belongs to the one
+     * take-off: the first legal real displacement in a server tick commits it, and an interruption later in the
+     * flight never refunds it - while a charge refused before it left its own feet owes nothing.</p>
+     */
+    public static final int VEX_CHARGE_COST = 15;
+
+    /** The native band a charge is really chosen in: the opponent is further than this many blocks away. */
+    public static final double VEX_CHARGE_MIN_RANGE = 2.0D;
+
+    /** Maximum range of a tactical charge, in blocks from the starting feet. */
+    public static final double VEX_CHARGE_MAX_RANGE = 8.0D;
+
+    /** Maximum duration of a tactical charge, in server ticks. */
+    public static final int VEX_CHARGE_MAX_TICKS = 40;
+
     public static final int FLEE_COST = 50;
 
     public static final int FLEE_IMMUNITY_TICKS = 200;

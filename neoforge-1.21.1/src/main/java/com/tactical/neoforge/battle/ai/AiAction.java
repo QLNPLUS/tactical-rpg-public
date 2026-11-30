@@ -145,7 +145,29 @@ public record AiAction(Kind kind, List<GridPos> path, int attackIndex,
          * encounter re-proves the same cached arc frame by frame and charges only when the body really left the
          * ground, so a stale plan can never name a landing the live world has already refused.</p>
          */
-        BREEZE_JUMP
+        BREEZE_JUMP,
+        /** One native Evoker fang cast at the opponent locked for this turn. */
+        EVOKER_FANGS,
+        /**
+         * One native Evoker vex summon: the vanilla gesture and whatever children its own spell really creates.
+         *
+         * <p>Deliberately its own kind and never a {@code SKILL}: the birth points, the difficulty roll, the owner,
+         * the bound origin, the limited life and the three-child limit are all vanilla's own, and the encounter only
+         * decides which of those real children it may take in. The intent carries nothing the server would trust -
+         * the opponent, the price and every gate are re-resolved from the state that charges it - so a stale plan
+         * can never summon on a body that has left the fight.</p>
+         */
+        EVOKER_SUMMON_VEX,
+        /**
+         * One vex charge: that body's own native charge attack, driven frame by frame.
+         *
+         * <p>Deliberately its own kind and never a {@code MOVE} or a {@code MELEE}: the charge is vanilla's own
+         * {@code VexChargeAttackGoal} with its own wanted eye point, its own acceleration, its own charge pose and
+         * sound and its own body-box intersection before {@code doHurtTarget}. The intent carries no destination,
+         * no vector and no price - the opponent, the price and every geometry gate are re-resolved from the state
+         * that charges it, so a stale plan can never launch a flight the live world already refuses.</p>
+         */
+        VEX_CHARGE
     }
 
     /** Preserve existing adapters' constructors. */
@@ -261,4 +283,10 @@ public record AiAction(Kind kind, List<GridPos> path, int attackIndex,
     public static AiAction breezeShot() { return of(Kind.BREEZE_SHOT); }
     /** One native breeze long jump; the encounter owns the arc, the price and every safety gate. */
     public static AiAction breezeJump() { return of(Kind.BREEZE_JUMP); }
+    /** The server supplies the target, native goal and price when it starts the cast. */
+    public static AiAction evokerFangs() { return of(Kind.EVOKER_FANGS); }
+    /** The server supplies the target, native summon goal and price when it starts the summon. */
+    public static AiAction evokerSummonVex() { return of(Kind.EVOKER_SUMMON_VEX); }
+    /** The server supplies the target, native charge goal and price when it starts the charge. */
+    public static AiAction vexCharge() { return of(Kind.VEX_CHARGE); }
 }

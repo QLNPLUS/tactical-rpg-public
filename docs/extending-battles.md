@@ -6,11 +6,11 @@
 
 战斗区域、AI 与原生伤害修饰器使用代码内注册表，并非数据包或 NeoForge 注册事件；伤害另外提供 NeoForge 事件。目前没有脚本加载或任意动作执行器接口。战术属性使用原生 NeoForge 属性注册与同步。
 
-## 潜影贝与旋风人（0.34.0 本地候选版）
+## 潜影贝、旋风人、唤魔者与恼鬼（0.35.0）
 
-[TacticalAiRegistry](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/ai/TacticalAiRegistry.java) 只给 `EntityType.SHULKER` 和 `EntityType.BREEZE` 注册这两套 AI。[ShulkerController](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/ShulkerController.java) 接入原生附着、开壳、传送和追踪弹；原生复制体仍须经过战斗的入场检查。[BreezeController](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/BreezeController.java) 管理自身回合的跳跃和风弹，沿用服务端锁定目标、行动费用与弹体生命周期。两者都是服务端内部适配，不提供客户端指定落点或任意动作回调的扩展接口。
+[TacticalAiRegistry](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/ai/TacticalAiRegistry.java) 只给 `EntityType.SHULKER`、`EntityType.BREEZE`、`EntityType.EVOKER` 和 `EntityType.VEX` 注册这四套 AI。[ShulkerController](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/ShulkerController.java) 接入原生附着、开壳、传送和追踪弹；原生复制体仍须经过战斗的入场检查。[BreezeController](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/BreezeController.java) 管理自身回合的跳跃和风弹，沿用服务端锁定目标、行动费用与弹体生命周期。[EvokerSpellCast](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/EvokerSpellCast.java) 驱动唤魔者自己的尖牙与召唤法术目标，[VexChargeCast](../neoforge-1.21.1/src/main/java/com/tactical/neoforge/battle/VexChargeCast.java) 驱动恼鬼自己的冲锋；召唤出的恼鬼作为独立单位经普通入场检查获得自己的回合与 AP。这些都是服务端内部适配，不提供客户端指定落点或任意动作回调的扩展接口。
 
-该候选版构建基线为 Minecraft 1.21.1 / NeoForge 21.1.216，协议为 Tactical `13`、Skill `4`、BattleLog `2`；未完成实机验收，限制见 [更新记录中的 0.34.0 小节](../CHANGELOG.md)。下文的 0.20.0 接口说明是历史参考，不按此候选版推断。
+该版本构建基线为 Minecraft 1.21.1 / NeoForge 21.1.216，协议为 Tactical `13`、Skill `4`、BattleLog `2`。0.34.0 已作为 Beta 版本发布，其潜影贝与旋风人内容继续随 0.35.0 交付；验收范围与证据边界见 [更新记录中的 0.34.0 与 0.35.0 小节](../CHANGELOG.md)，原图的可读性仍待维护者确认。下文的 0.20.0 接口说明是历史参考，不按此版本推断。
 
 ## 战术属性与管理员 AP（0.20.0）
 

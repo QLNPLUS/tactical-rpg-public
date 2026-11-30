@@ -212,6 +212,168 @@ public final class ServerBattle {
                                 LivingEntity target) { }
     /** Fixture-only diagnostic: how often a native beam stop really threw after its charge was committed. */
     private int guardianBeamStopFailures;
+    /**
+     * The one native fang cast this encounter is currently driving, or null.
+     *
+     * <p>Only the actor whose own turn is running can own it, so a single field is the whole state: the frozen price,
+     * the native warmup and the two deadlines live in {@link EvokerFangsCast}, the real charge itself lives in that
+     * body's own {@code EvokerAttackSpellGoal}, and the fangs the release really placed live in {@link #evokerFangs}.
+     * Every exit path (actor or target gone, deadline, failed batch, encounter end, release, death scan) clears it
+     * here.</p>
+     */
+    private EvokerFangsCast evokerCast;
+    /**
+     * The exact body, goal object and opponent this running cast was launched for.
+     *
+     * <p>Held as objects, not as ids: every driven tick has to prove the same three things are still true, and a
+     * look-alike goal, a replaced one or a retargeted body must stop the cast instead of being driven further.</p>
+     */
+    private EvokerCastBinding evokerBinding;
+    /**
+     * The exact fangs this cast's release really placed, in the order the world registered them.
+     *
+     * <p>Identity, never an entity id: two fangs sharing an id in different ticks are not the same fang. Only a
+     * fang in this list may hurt anybody, and every exit removes exactly these entities.</p>
+     */
+    private final List<net.minecraft.world.entity.projectile.EvokerFangs> evokerFangs = new ArrayList<>();
+    /**
+     * The exact candidates this cast has just bound an authority to and is still inside the native placement of.
+     *
+     * <p>NeoForge's {@code ServerLevel.addEntity} registers the entity <em>before</em> it runs
+     * {@code onAddedToLevel}, so a listener throwing there leaves a real fang in the world whose call never returned.
+     * The candidate is therefore kept here from the moment its authority is bound until the world confirms it, and
+     * every failure path withdraws those authorities first and removes those entities second - so no unconfirmed
+     * fang is ever left able to hurt anybody.</p>
+     */
+    private final List<net.minecraft.world.entity.projectile.EvokerFangs> evokerPendingFangs = new ArrayList<>();
+    /**
+     * True while this cast's frozen launch request is waiting for the selector's own full-update tick.
+     *
+     * <p>Vanilla starts a goal inside {@code Mob.serverAiStep}'s selector pass and ticks its first frame in that same
+     * pass. An AI decision is not that pass, so nothing is started here: the request waits for the next tick where
+     * {@code (tickCount + id)} is even, is re-proved there, and is then started and ticked once in that very tick -
+     * which is what makes start-to-release exactly the native twenty server ticks instead of nineteen.</p>
+     */
+    private boolean evokerPendingStart;
+
+    private record EvokerCastBinding(net.minecraft.world.entity.monster.Evoker actor,
+                                     net.minecraft.world.entity.ai.goal.Goal goal,
+                                     LivingEntity target,
+                                     LivingEntity previousTarget) { }
+
+    // ------------------------------------------------------------------
+    // evoker summon: the same body's other native spell, one batch of children
+    // ------------------------------------------------------------------
+
+    /**
+     * The one native vex summon this encounter is currently driving, or null.
+     *
+     * <p>Both of that body's spells share one busy door: no evoker may charge a summon while a fang cast runs and no
+     * evoker may charge fangs while a summon runs, because both are the same gesture, the same warmup arithmetic and
+     * the same {@code spellCastingTickCount} pose. The frozen price, the epoch and the one settlement live in
+     * {@link EvokerSummonCast}; the children the release really produced are held in the three lists below.</p>
+     */
+    private EvokerSummonCast evokerSummonCast;
+    /**
+     * The exact body, goal object and opponent this running summon was launched for.
+     *
+     * <p>Held as objects, not as ids: every driven tick has to prove the same three things are still true, and a
+     * look-alike goal, a replaced one or a retargeted body must stop the summon instead of being driven further.</p>
+     */
+    private EvokerCastBinding evokerSummonBinding;
+    /**
+     * The exact children this summon's release really registered as roster units, in the order they joined.
+     *
+     * <p>Identity, never an entity id: two children sharing an id in different ticks are not the same body. Every
+     * exit of an uncommitted batch removes exactly these roster entries and these entities.</p>
+     */
+    private final List<net.minecraft.world.entity.monster.Vex> evokerSummons = new ArrayList<>();
+    /**
+     * The roster entries those children were admitted as, kept beside the entities so a rollback can give each unit
+     * back exactly what the ordinary admission transaction lent it.
+     */
+    private final List<EnemyState> evokerSummonUnits = new ArrayList<>();
+    /**
+     * The exact candidates this summon has marked and is still inside the native placement of.
+     *
+     * <p>NeoForge's own join can be cancelled and a listener may throw, so the candidate exists in the world for a
+     * moment before its acknowledgement returns. Everything here is withdrawn and removed by the same failure path,
+     * and nothing in it is ever counted as accepted.</p>
+     */
+    private final List<net.minecraft.world.entity.monster.Vex> evokerSummonPending = new ArrayList<>();
+    /**
+     * The scoreboard membership vanilla really wrote for each pending child, so an abandoned batch gives back exactly
+     * that entry and restores exactly the membership it replaced.
+     */
+    private final Map<net.minecraft.world.entity.monster.Vex, net.minecraft.world.scores.PlayerTeam[]> evokerSummonTeams
+            = new java.util.IdentityHashMap<>();
+    /**
+     * True while this summon's frozen launch request is waiting for the selector's own full-update tick, exactly as
+     * the fang cast's own request does.
+     */
+    private boolean evokerSummonPendingStart;
+    /**
+     * The exact native birth point each pending candidate was created for, kept until that child is placed.
+     *
+     * <p>Identity-keyed, never id-keyed: the point is the proof that this body was born exactly where vanilla decided,
+     * and a replaced entry must not be trusted for another child.</p>
+     */
+    private final Map<net.minecraft.world.entity.monster.Vex, Vec3> summonBirths = new java.util.IdentityHashMap<>();
+    /**
+     * True once a candidate of this batch could not be given this encounter's exact mark.
+     *
+     * <p>A body nobody could prove is never placed, and because the batch itself can no longer be proved as a whole
+     * it is abandoned instead of being partly committed.</p>
+     */
+    private boolean summonMarkFailed;
+    /**
+     * Every living child this encounter really summoned and committed, for the end-of-encounter cleanup.
+     *
+     * <p>A committed child is a roster unit of its own and outlives its caster; what it does not outlive is this
+     * encounter. Only the exact instances this encounter marked are ever listed here, so a wild vex that wandered into
+     * the fight is never touched.</p>
+     */
+    private final List<net.minecraft.world.entity.monster.Vex> summonedVexes = new ArrayList<>();
+
+    // ------------------------------------------------------------------
+    // vex charge: one native flight, driven frame by frame
+    // ------------------------------------------------------------------
+
+    /**
+     * The one native vex charge this encounter is currently flying, or null.
+     *
+     * <p>Only the actor whose own turn is running can own it, so a single field is the whole state: the frozen price,
+     * the epoch and the one take-off live in {@link VexChargeCast}, the flight itself is that body's own
+     * {@code VexChargeAttackGoal} and its own slide controller, and the authoritative feet are kept beside them.</p>
+     */
+    private VexChargeCast vexCharge;
+    /**
+     * The exact body, goal object and opponent this running charge was launched for.
+     *
+     * <p>Held as objects, not as ids: every driven frame has to prove the same three things are still true, and a
+     * look-alike goal, a replaced one or a retargeted body must stop the charge instead of being flown further.</p>
+     */
+    private VexChargeBinding vexChargeBinding;
+    /**
+     * The last feet of this flight that were proved exclusive of every other body.
+     *
+     * <p>A charge is allowed to enter its locked opponent's box for the one native contact, and after that contact the
+     * body converges back to exactly this point: the last place the whole body was really alone.</p>
+     */
+    private Vec3 vexChargeLastLegalFeet;
+    /**
+     * The native velocity the last frame really produced, injected back only by the next frame of this same charge.
+     *
+     * <p>It lives here and not on the body: outside a driven frame the vex carries no velocity of its own, and the
+     * encounter keeps the only command state one flight is allowed to have.</p>
+     */
+    private Vec3 vexChargeVelocity = Vec3.ZERO;
+
+    private record VexChargeBinding(net.minecraft.world.entity.monster.Vex actor,
+                                    net.minecraft.world.entity.ai.goal.Goal goal,
+                                    LivingEntity target,
+                                    LivingEntity previousTarget,
+                                    Vec3 startFeet) { }
 
     /** Fixture-only diagnostics: how often the spike decision was asked, and how often it let the reaction run. */
     private int thornsAsked;
@@ -402,6 +564,10 @@ public final class ServerBattle {
                 .toList();
 
         if (candidates.isEmpty()) {
+            if (DeveloperTrace.enabled()) {
+                Tactical.LOGGER.info("[Tactical] dev-trace deploy no candidates area={} creatorCell={}", area,
+                        creatorCell);
+            }
             return false;
         }
 
@@ -413,10 +579,20 @@ public final class ServerBattle {
                     pos->occupied(new GridPos(pos.getX(),pos.getY(),pos.getZ())),
                     pos->zone.contains(new GridPos(pos.getX(),pos.getY(),pos.getZ())),
                     feet->familyCandidateFits(mob, feet, zone::contains));
-            if(safe.isEmpty()) continue;
+            if(safe.isEmpty()) {
+                if (DeveloperTrace.enabled()) {
+                    Tactical.LOGGER.info("[Tactical] dev-trace deploy no safe position for {} at {}", mob.getUUID(),
+                            mob.position());
+                }
+                continue;
+            }
             Vec3 position=safe.get();
             GridPos cell=new GridPos(net.minecraft.util.Mth.floor(position.x),net.minecraft.util.Mth.floor(position.y),net.minecraft.util.Mth.floor(position.z));
-            admit(mob, cell, position, BattleSide.HOSTILE);
+            EnemyState admitted = admit(mob, cell, position, BattleSide.HOSTILE);
+            if (DeveloperTrace.enabled()) {
+                Tactical.LOGGER.info("[Tactical] dev-trace deploy admit {} at {} result={} hostiles={}", mob.getUUID(),
+                        cell, admitted != null, hostileCount());
+            }
         }
 
         if (hostileCount() == 0) {
@@ -602,6 +778,32 @@ public final class ServerBattle {
             if (projectileChanged || attributesChanged || healthChanged || weaponChanged) sendState();
             return;
         }
+        // An evoker's own fang cast owns the turn the same way: one real native goal tick on the cadence vanilla
+        // uses, then either it settled and handed the turn back or it is still charging and nothing else may be
+        // planned this tick. The fangs a release really placed keep the turn until their own timeline is over.
+        tickEvokerFangs();
+        if (finished) return;
+        if (evokerFangsBusy()) {
+            if (projectileChanged || attributesChanged || healthChanged || weaponChanged) sendState();
+            return;
+        }
+        // The same body's other native spell owns the turn on exactly the same terms: one real goal tick on vanilla's
+        // cadence, then either its settlement handed the turn back or it is still charging and nothing else may be
+        // planned. A shared busy door keeps one caster from running both spells at once.
+        tickEvokerSummon();
+        if (finished) return;
+        if (evokerSummonBusy()) {
+            if (projectileChanged || attributesChanged || healthChanged || weaponChanged) sendState();
+            return;
+        }
+        // A vex's own charge owns the turn the same way: one real native frame per server tick, then either it
+        // settled and handed the turn back or it is still flying and nothing else may be planned.
+        tickVexCharge();
+        if (finished) return;
+        if (vexChargeBusy()) {
+            if (projectileChanged || attributesChanged || healthChanged || weaponChanged) sendState();
+            return;
+        }
         ai.tick();
         // Vanilla gravity still runs with NoAI. Only airborne-policy actors are pinned,
         // and never while their authoritative own-turn trajectory is advancing.
@@ -739,6 +941,14 @@ public final class ServerBattle {
         // No native beam may outlive the encounter either: the goal is stopped and its synched attack target cleared
         // while the roster entry is still here.
         dropGuardianBeamOnExit();
+        // No controlled fang may outlive it either: their authority is withdrawn first, then the exact entities this
+        // encounter placed are removed, so nothing that survives the teardown can still hurt a member.
+        dropEvokerCastOnExit();
+        // The same for the body's other spell: an uncommitted batch is removed, and the marks of every committed child
+        // stay on their instances until those entities are really gone below.
+        dropEvokerSummonOnExit();
+        // No owned charge may outlive it either: the goal is stopped and the body's own movement released first.
+        dropVexChargeOnExit();
         BlazeFireballs.clearBattle(this);
         // No controlled hold, no native relocation permission, no child window, no reaction scope and no marked
         // shot may outlive the encounter. Every controlled shell gives its borrowed seam back with it, so a
@@ -792,6 +1002,12 @@ public final class ServerBattle {
                 releaseCompanion(state, true);
                 continue;
             }
+            if (state.mob instanceof net.minecraft.world.entity.monster.Vex summoned && isEncounterSummon(summoned)) {
+                // A child this encounter summoned is temporary by construction: it ends with the encounter that
+                // created it and is never handed back to the world as a plain vex.
+                admitResidue(summoned);
+                continue;
+            }
             state.mob.setNoAi(state.originalNoAi);
             // A unit that was not persistent before admission is not left persistently saved by this encounter:
             // vanilla has no "set false", so the same bidirectional accessor every rollback uses restores the
@@ -804,8 +1020,11 @@ public final class ServerBattle {
             releaseSpiderState(state);
             releaseSlimeState(state);
             releaseGuardianState(state);
+            releaseEvokerState(state);
         }
         enemies.clear();
+        summonedVexes.clear();
+        evokerSummonTeams.clear();
         for (Mob bystander : bystanders) {
             bystander.setNoAi(false);
             bystander.setTarget(null);
@@ -1501,10 +1720,18 @@ public final class ServerBattle {
      * @return the admitted state, or null when the claim was refused or the admission rolled back.
      */
     private EnemyState admit(Mob mob, GridPos cell, Vec3 position, BattleSide side) {
+        return admit(mob, cell, position, side, false);
+    }
+
+    private EnemyState admit(Mob mob, GridPos cell, Vec3 position, BattleSide side, boolean summoned) {
         // A child a native split is still separating belongs to exactly one controlled hand-over: no other path
         // may claim it or sample the temporary flags it is being held with. The birth removes that separation
         // immediately before it calls this method, so its own admission is never refused here.
         if (SlimeSplitLifecycle.isSeparated(mob)) return null;
+        // A temporary summon of this encounter belongs to exactly one running cast: only that cast's own registration
+        // may take it. A recruitment scan, an absorb, a reinforcement or another encounter's start is refused here,
+        // so a marked child can never be adopted by a path that does not own its batch.
+        if (summoned != isEncounterSummon(mob)) return null;
         if (!BattleManager.claimActor(this, mob.getUUID())) return null;
         boolean originalNoAi = mob.isNoAi();
         boolean originalPersistenceRequired = mob.isPersistenceRequired();
@@ -1576,6 +1803,12 @@ public final class ServerBattle {
             // plus the deflection seam its own native code answers. From here until release, this encounter owns
             // that body's charge timeline, its one jump and its own route.
             installBreezeState(state);
+            // A caster's own borrowed spell state: a wild evoker can be admitted mid-spell, and from here until
+            // release this encounter owns that pose and that goal's counters.
+            installEvokerState(state);
+            // A wild vex may already carry a charge pose and a slide command of its own: from here until release
+            // this encounter owns both, so they are taken out of the entity at admission.
+            installVexChargeState(state);
             if (DeveloperTrace.enabled()) {
                 // Development trace: which exact unit joined which encounter. Needed because a client
                 // mirror cannot tell two same-typed mobs apart.
@@ -1605,6 +1838,7 @@ public final class ServerBattle {
                 }
                 BattleManager.releaseActor(this, mob.getUUID());
             }
+            if (summoned) throw failure;
             return null;
         }
     }
@@ -1662,6 +1896,12 @@ public final class ServerBattle {
         releaseSpiderState(state);
         releaseSlimeState(state);
         releaseGuardianState(state);
+        // A caster's cast belongs to this encounter's control: a rolled-back admission gives the wild spell state
+        // back exactly as it found it.
+        releaseEvokerState(state);
+        // The same for a body whose own charge this encounter took: a rolled-back admission leaves no charge flag,
+        // no wanted point and no velocity of this encounter's behind.
+        releaseVexChargeState(state);
         // A shell gives back its own native pose as well: the attach face and the raw peek this encounter wrote
         // are exactly what makes a rolled-back admission the same creature it was.
         shulkers.restore(state);
@@ -1805,7 +2045,8 @@ public final class ServerBattle {
 
     public boolean isBusy() {
         return anyPlayerMoving() || enemyMoving || rangedBusy() || witchDrinking() || terrainFall.busy()
-                || splits.pending() || guardianBeamBusy() || motion.busy() || breezes.busy();
+                || splits.pending() || guardianBeamBusy() || evokerFangsBusy() || evokerSummonBusy()
+                || vexChargeBusy() || motion.busy() || breezes.busy();
     }
 
     /**
@@ -7941,6 +8182,2077 @@ public final class ServerBattle {
         dropGuardianBeamFor(actor);
     }
 
+    // ------------------------------------------------------------------
+    // evoker fangs: one native spell, driven on vanilla's own cadence
+    // ------------------------------------------------------------------
+
+    /** Whether this encounter is currently driving a native fang cast, or waiting out the fangs it placed. */
+    private boolean evokerFangsBusy() {
+        return evokerCast != null;
+    }
+
+    /**
+     * Quoted price of one native fang cast this own turn, or 0 for a body whose real spell goal cannot be reached.
+     *
+     * <p>The base price is configuration; the surcharge is this actor's own count of successful paid actions, exactly
+     * like every other main action. The same number is frozen into the running cast, so planning, admission and
+     * settlement can never disagree.</p>
+     */
+    private int evokerFangsCost(EnemyState state) {
+        if (state == null || !(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) return 0;
+        if (EvokerFangsBridge.installedGoal(evoker) == null) return 0;
+        return quote(intConfig(TacticalConfig.INSTANCE.evokerFangsApCost, BattleRules.EVOKER_FANGS_COST),
+                state.paidActions);
+    }
+
+    /**
+     * Whether this body may really start its one native fang cast right now.
+     *
+     * <p>Every gate at one moment: this exact family and a captured native goal, a body that really stands on the
+     * floor it was admitted on, the acting turn with nothing in flight, no cast already running, an affordable frozen
+     * quote, a locked opposed opponent inside the native reach, and a spell area whose chunks are already loaded.
+     * A refusal leaves the world exactly as it was.</p>
+     */
+    private boolean evokerFangsReady(EnemyState state) {
+        if (state == null || evokerCast != null || evokerSummonCast != null || finished || ending) return false;
+        // The exact vanilla type only: a derived species that merely extends the class keeps its own cooldown, its
+        // own spell table and its own pose, and this encounter never rewrites them.
+        if (state.mob.getType() != EntityType.EVOKER) return false;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) return false;
+        if (EvokerFangsBridge.installedGoal(evoker) == null) return false;
+        if (!isActorTurn(state.mob) || isBusy()) return false;
+        int cost = evokerFangsCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        LivingEntity opponent = actionOpponent(state);
+        if (opponent == null || !opponent.isAlive() || opponent.isRemoved()) return false;
+        if (opponent.level() != level || !isParticipant(opponent) || !opposed(state.mob, opponent)) return false;
+        // A caster casts from the floor it really stands on, proved the same way every other support question is
+        // proved here: the real whole body over its real blocks, not a flag.
+        if (!evokerStandsOnRealFloor(evoker)) return false;
+        // Both bodies have to be really inside this battlefield right now, on their actual cells.
+        if (!zone.contains(cellOf(evoker)) || !zone.contains(cellOf(opponent))) return false;
+        // The native reach is horizontal: the far branch walks 1.25 * (l + 1) blocks along the ray it computed.
+        double dx = opponent.getX() - evoker.getX();
+        double dz = opponent.getZ() - evoker.getZ();
+        double reach = BattleRules.EVOKER_FANGS_RANGE;
+        return dx * dx + dz * dz <= reach * reach;
+    }
+
+    /**
+     * Whether this whole caster body really rests on a floor right now.
+     *
+     * <p>The integer question "is the block under the cell solid" answers something else entirely, and vanilla's own
+     * {@code onGround} flag is a contact flag, not a floor. The real support of the whole footprint is asked here
+     * instead, exactly as the forced-fall rule asks it: no floor found, or a surface below the feet, is not a body a
+     * spell can be placed under.</p>
+     */
+    private boolean evokerStandsOnRealFloor(net.minecraft.world.entity.monster.Evoker evoker) {
+        Vec3 feet = evoker.position();
+        RealSupport support = realSupportBelow(evoker, feet);
+        if (support == null) return false;
+        if (!support.floorFound()) return false;
+        return support.surface() >= feet.y - SUPPORT_CONTACT;
+    }
+
+    /**
+     * Start that body's own native fang spell: point it at the locked opponent, start the goal vanilla installed,
+     * charge nothing yet.
+     *
+     * <p>Nothing is invented here. The target is set through the native setter and re-read afterwards, because a
+     * target change is an event and a listener may cancel it; the goal is the exact object captured from that body's
+     * own constructor; the warmup, the spell-casting pose, the ground scan, the placement and the sound are all
+     * vanilla's. A launch that could not keep its target gives the borrowed spell state back.</p>
+     *
+     * @return true when this own turn now owns a running native cast
+     */
+    private boolean startEvokerFangs(EnemyState state) {
+        if (!evokerFangsReady(state)) return false;
+        net.minecraft.world.entity.monster.Evoker evoker =
+                (net.minecraft.world.entity.monster.Evoker) state.mob;
+        LivingEntity target = actionOpponent(state);
+        if (target == null) return false;
+        int cost = evokerFangsCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        net.minecraft.world.entity.ai.goal.Goal goal = EvokerFangsBridge.installedGoal(evoker);
+        if (goal == null) return false;
+        // The target this cast borrows, so it can be given back exactly, and the turn it is frozen in, so a
+        // synchronous target or sound callback cannot let this cast steal somebody else's turn.
+        LivingEntity borrowed = evoker.getTarget();
+        long epoch = turnEpoch();
+        evokerCast = new EvokerFangsCast(state.mob.getUUID(), target.getUUID(), epoch, cost, ticks);
+        evokerBinding = new EvokerCastBinding(evoker, goal, target, borrowed);
+        evokerFangs.clear();
+        evokerPendingFangs.clear();
+        // Vanilla's own order: the selector pass starts the goal and ticks its first frame in one pass. This decision
+        // is not that pass, so the frozen request waits for the next full-update tick and nothing is started here.
+        evokerPendingStart = true;
+        // A charging caster is a stationary body from the moment this turn's action is spent.
+        state.mob.getNavigation().stop();
+        state.mob.setDeltaMovement(Vec3.ZERO);
+        state.mob.fallDistance = 0.0F;
+        journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_FANGS_CHARGE,
+                BattleText.name(state.mob), BattleText.name(target)));
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker fangs frozen session={} tick={} uuid={} target={} "
+                            + "cost={} ap={} parity={} deferredStart=true", session.sessionId(),
+                    ticks, state.mob.getUUID(), target.getUUID(), cost, state.ap,
+                    (evoker.tickCount + evoker.getId()) % 2);
+        }
+        sendState();
+        return true;
+    }
+
+    /**
+     * Advance the running cast by exactly one server tick, on the cadence vanilla's own selector uses.
+     *
+     * <p>The cast holds the turn ({@link #isBusy()} reports it), so no other unit is planned and nothing else may
+     * act while it charges. Before the release every tick re-proves the same facts the launch proved - the session
+     * and turn generation, the exact bound opponent, the still-installed goal and the visible frozen quote - and the
+     * one native goal tick is driven on the ticks where {@code (tickCount + id)} is even, exactly as
+     * {@code Mob.serverAiStep} ticks a reduced-cadence goal. The price is committed once, at the release, and only
+     * for a release that really placed at least one fang; the fangs that release placed then keep the turn until
+     * their own native timeline is over.</p>
+     */
+    private void tickEvokerFangs() {
+        EvokerFangsCast cast = evokerCast;
+        if (cast == null) return;
+        EvokerCastBinding binding = evokerBinding;
+        EnemyState state = enemies.get(cast.actorId());
+        if (state == null || binding == null || state.mob != binding.actor()
+                || !(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) {
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+            return;
+        }
+        boolean sameTurn = !ending && !finished && state.mob.isAlive() && !state.mob.isRemoved()
+                && state.mob.level() == level && cast.actorId().toString().equals(queue.current())
+                && cast.epoch() == turnEpoch() && isParticipant(state.mob);
+        if (!sameTurn || !EvokerFangsBridge.stillInstalled(evoker, binding.goal())) {
+            // The turn the cast was launched in is over, or the goal this action launched is no longer the one
+            // installed: stop at once. A cast that never released charges nothing; a released one keeps the price it
+            // already earned and its remaining fangs are withdrawn and removed.
+            Tactical.LOGGER.debug("[Tactical] evoker fang cast ended for {}: turn or goal no longer holds",
+                    state.mob.getUUID());
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+            return;
+        }
+        // The borrowed pose is this encounter's countdown: under NoAI vanilla's own customServerAiStep never runs,
+        // so the 40 tick gesture this launch started is counted here and cleared when it is over.
+        EvokerFangsBridge.tickCastingPose(evoker);
+        // The native casting goal's own look step. Under NoAI the body never runs Mob.serverAiStep, which is the
+        // only driver the look control has, so the request alone would not turn the head at all: the exact control
+        // vanilla would have ticked is ticked here, once per encounter tick.
+        LivingEntity locked = binding.target();
+        if (locked.isAlive() && !locked.isRemoved()) {
+            evoker.getLookControl().setLookAt(locked, evoker.getMaxHeadYRot(), evoker.getMaxHeadXRot());
+            evoker.getLookControl().tick();
+        }
+        if (cast.released()) {
+            // The one release already happened and was settled. What still holds the turn is the real timeline of
+            // the fangs it placed: their startup delay, their damage pass and their own removal.
+            pruneEvokerFangs();
+            if (cast.releaseExpired(ticks)) {
+                Tactical.LOGGER.warn("[Tactical] evoker fangs of {} outlived the native timeline by {} ticks; ending "
+                                + "the cast", state.mob.getUUID(), ticks - cast.releaseDeadlineTick());
+                stopEvokerCast(cast, true);
+                handBackEvokerTurn(cast);
+                return;
+            }
+            if (evokerFangs.isEmpty()) {
+                stopEvokerCast(cast, false);
+                handBackEvokerTurn(cast);
+            }
+            return;
+        }
+        LivingEntity target = binding.target();
+        // While the frozen request is still waiting for the selector's full-update tick the body has not borrowed its
+        // target yet: the mob's own target cannot be demanded before the native start writes it. Waiting re-proves the
+        // roster, the relation and the body; the exact native target is demanded only after the start has returned.
+        boolean nativeTargetHolds = evokerPendingStart || evoker.getTarget() == target;
+        boolean targetHolds = target.isAlive() && !target.isRemoved() && target.level() == level
+                && target.getUUID().equals(cast.targetId()) && isParticipant(target)
+                && opposed(state.mob, target) && nativeTargetHolds;
+        // The ground and the reach are asked again before the release, on the live cells both bodies really hold: a
+        // body that walked, was pushed or fell out of this battlefield - or an opponent that left the native range
+        // while the cast charged - is not what this spell may place fangs for.
+        double dx = target.getX() - evoker.getX();
+        double dz = target.getZ() - evoker.getZ();
+        double reach = BattleRules.EVOKER_FANGS_RANGE;
+        boolean cellsHold = zone.contains(cellOf(evoker)) && zone.contains(cellOf(target))
+                && evokerStandsOnRealFloor(evoker) && dx * dx + dz * dz <= reach * reach;
+        if (!targetHolds || !cellsHold) {
+            // The opponent this cast was planned against is gone, hides or is no longer opposed, the native target no
+            // longer reads it, or either body left the battlefield: a spell is never re-aimed at somebody else, and
+            // nothing was released, so nothing is charged.
+            Tactical.LOGGER.debug("[Tactical] evoker fang cast abandoned for {}: the locked opponent or the ground it "
+                    + "was planned on no longer holds", state.mob.getUUID());
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+            return;
+        }
+        if (cast.chargeExpired(ticks)) {
+            // The abnormal ceiling: a goal that stopped advancing must not hold the turn forever. It is above the
+            // native warmup with slack, so it can never shorten a real charge.
+            Tactical.LOGGER.warn("[Tactical] evoker fang cast did not release within {} ticks; ending it for {}",
+                    EvokerFangsCast.CHARGE_DEADLINE_TICKS, state.mob.getUUID());
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+            return;
+        }
+        if (state.ap < cast.price()) {
+            // The frozen quote is re-checked before the release: a body that can no longer pay does not place a
+            // paid batch, and nothing is charged.
+            Tactical.LOGGER.warn("[Tactical] evoker fang cast became unaffordable for {}; ending it before release",
+                    state.mob.getUUID());
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+            return;
+        }
+        // One cadence for both sides of this cast: a reduced-cadence goal is only ever started and only ever ticked
+        // on the selector's own full-update pass. Nothing is rewritten after this gate, so an odd tick can never
+        // advance a warmup it must not touch.
+        if (!evokerGoalTickDue(evoker)) return;
+        if (evokerPendingStart) {
+            // The selector's own pass, reproduced: start that exact goal object and drive its first frame in this
+            // same tick. A launch that cannot keep its target gives back exactly what it borrowed and charges
+            // nothing.
+            boolean started;
+            try {
+                started = EvokerFangsBridge.start(evoker, binding.goal(), target);
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] native evoker fang cast could not start for {}", evoker.getUUID(),
+                        failure);
+                started = false;
+            }
+            boolean launchHolds = started && evokerCast == cast && evokerBinding == binding
+                    && enemies.get(cast.actorId()) == state && !finished && !ending
+                    && state.mob.isAlive() && !state.mob.isRemoved()
+                    && cast.actorId().toString().equals(queue.current()) && cast.epoch() == turnEpoch()
+                    && evoker.getTarget() == target
+                    && EvokerFangsBridge.stillInstalled(evoker, binding.goal());
+            if (!launchHolds) {
+                if (evoker.getTarget() == target) evoker.setTarget(binding.previousTarget());
+                journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_FANGS_CANCELLED,
+                        BattleText.name(state.mob)));
+                stopEvokerCast(cast, true);
+                handBackEvokerTurn(cast);
+                return;
+            }
+            evokerPendingStart = false;
+            if (DeveloperTrace.enabled()) {
+                Tactical.LOGGER.info("[Tactical] dev-trace evoker fangs start session={} tick={} uuid={} parity={} "
+                                + "warmup={} firstFrameSameTick=true", session.sessionId(), ticks, state.mob.getUUID(),
+                        (evoker.tickCount + evoker.getId()) % 2, EvokerFangsBridge.spellWarmup(evoker));
+            }
+        }
+        EvokerFangsBridge.Receipt receipt = EvokerFangsBridge.tick(evoker, binding.goal(), target,
+                evokerFangSink(cast, state, evoker));
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker fangs frame session={} tick={} uuid={} warmup={} "
+                            + "outcome={} accepted={}", session.sessionId(), ticks, state.mob.getUUID(),
+                    EvokerFangsBridge.spellWarmup(evoker), receipt.outcome(), receipt.accepted());
+        }
+        switch (receipt.outcome()) {
+            case CHARGING -> {
+                // Still charging: the native warmup counted down by one goal tick.
+            }
+            case RELEASED -> settleEvokerRelease(state, cast, receipt);
+            case FAILED, ABORTED, REENTERED, NOT_INSTALLED -> {
+                // An uncommittable batch: the withdrawal comes first, then the exact entities this release already
+                // placed are removed, and nothing is charged. This own turn is never retried.
+                Tactical.LOGGER.warn("[Tactical] evoker fang cast of {} abandoned as {} (offered={}, accepted={}); "
+                        + "charging nothing", state.mob.getUUID(), receipt.outcome(), receipt.offered(),
+                        receipt.accepted());
+                journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_FANGS_CANCELLED,
+                        BattleText.name(state.mob)));
+                stopEvokerCast(cast, true);
+                handBackEvokerTurn(cast);
+            }
+        }
+    }
+
+    /**
+     * Whether vanilla's own selector would tick this reduced-cadence goal on this server tick.
+     *
+     * <p>{@code Mob.serverAiStep} ticks a running goal only when {@code (tickCount + id)} is even (and only after the
+     * body has really ticked once), which is what turns the goal's ten native warmup units into twenty server
+     * ticks.</p>
+     */
+    private static boolean evokerGoalTickDue(net.minecraft.world.entity.monster.Evoker evoker) {
+        int stamp = evoker.tickCount + evoker.getId();
+        return stamp % 2 == 0 || evoker.tickCount <= 1;
+    }
+
+    /**
+     * Hand the turn back on, but only when it is still this cast's own turn.
+     *
+     * <p>A listener inside the native placement may have ended the encounter or moved the queue past this actor
+     * before the drive returned, and withdrawing a cast must never consume the next actor's own turn. The queue entry
+     * and the turn epoch are therefore re-proved here, once, for every exit path.</p>
+     */
+    private void handBackEvokerTurn(EvokerFangsCast cast) {
+        if (cast == null || finished || ending) return;
+        if (cast.epoch() != turnEpoch()) return;
+        if (!cast.actorId().toString().equals(queue.current())) return;
+        advanceTurn();
+    }
+
+    /**
+     * The encounter's own admission question for each fang candidate of this running cast.
+     *
+     * <p>Asked before the entity may join the world, so a refusal leaves no fang and no placement event behind. It
+     * binds the encounter's authority to that exact object at the same moment, which is what makes an entity that
+     * joined the world but never reached the accounting still harmless.</p>
+     */
+    private EvokerFangsBridge.FangSink evokerFangSink(EvokerFangsCast cast, EnemyState state,
+                                                      net.minecraft.world.entity.monster.Evoker evoker) {
+        return new EvokerFangsBridge.FangSink() {
+            @Override
+            public boolean admit(net.minecraft.world.entity.projectile.EvokerFangs fang) {
+                // The real owner of the entity is the caster itself: a candidate owned by anybody else is never this
+                // encounter's business, and vanilla keeps it.
+                if (fang == null || fang.getOwner() != evoker) return false;
+                if (fang.level() != level) return false;
+                double dx = fang.getX() - evoker.getX();
+                double dz = fang.getZ() - evoker.getZ();
+                double reach = BattleRules.EVOKER_FANGS_RANGE + 0.05D;
+                if (dx * dx + dz * dz > reach * reach) return false;
+                if (!zone.contains(cellOf(fang))) return false;
+                if (!level.isLoaded(BlockPos.containing(fang.position()))) return false;
+                ((TacticalEvokerFangsAccess) fang)
+                        .tactical$bindFangHitGuard(victim -> evokerFangMayHit(cast, fang, victim));
+                // Held from this instant until the world confirms it: a placement that throws after NeoForge has
+                // already registered the entity must still be found, withdrawn and removed by this cast.
+                evokerPendingFangs.add(fang);
+                return true;
+            }
+
+            @Override
+            public void refused(net.minecraft.world.entity.projectile.EvokerFangs fang) {
+                // The native call refused it, so nothing entered the world and nothing is counted.
+                evokerPendingFangs.remove(fang);
+                try {
+                    ((TacticalEvokerFangsAccess) fang).tactical$releaseFangHitGuard();
+                } catch (RuntimeException ignored) {
+                    // Nothing was placed; a withdrawn mark on a body outside the world harms nobody.
+                }
+            }
+
+            @Override
+            public boolean accepted(net.minecraft.world.entity.projectile.EvokerFangs fang) {
+                evokerPendingFangs.remove(fang);
+                // A native placement listener may have ended this cast - or this whole encounter - before the world
+                // returned from addFreshEntity. Such a fang must never be appended to a batch that no longer owns
+                // anything, so it is made harmless and removed right here.
+                if (!cast.active() || evokerCast != cast) {
+                    try {
+                        ((TacticalEvokerFangsAccess) fang).tactical$releaseFangHitGuard();
+                    } catch (RuntimeException failure) {
+                        Tactical.LOGGER.error("[Tactical] could not withdraw the authority of a late fang of {}",
+                                cast.actorId(), failure);
+                    } finally {
+                        try {
+                            fang.discard();
+                        } catch (RuntimeException failure) {
+                            Tactical.LOGGER.error("[Tactical] could not remove a late fang of {}", cast.actorId(),
+                                    failure);
+                        }
+                    }
+                    return false;
+                }
+                evokerFangs.add(fang);
+                cast.accept();
+                return true;
+            }
+
+            @Override
+            public boolean columnLoaded(double x, double z, double lowest, double highest) {
+                // The exact column the native scan is about to read, asked before it reads one block.
+                BlockPos low = new BlockPos(Mth.floor(x), Mth.floor(lowest), Mth.floor(z));
+                BlockPos high = new BlockPos(Mth.floor(x), Mth.floor(highest), Mth.floor(z));
+                return level.isLoaded(low) && level.isLoaded(high);
+            }
+
+            @Override
+            public boolean aborted() {
+                // The native callback is the one moment the caster can die, be removed or lose its side. A cast whose
+                // body is gone half way through the batch is abandoned instead of being settled for part of it.
+                EnemyState live = enemies.get(cast.actorId());
+                if (live == null || live != state) return true;
+                if (finished || ending || !cast.active()) return true;
+                if (!live.mob.isAlive() || live.mob.isRemoved() || live.mob.level() != level) return true;
+                return !isParticipant(live.mob);
+            }
+        };
+    }
+
+    /**
+     * The one question every marked fang asks before a native damage pass.
+     *
+     * <p>The answer is re-resolved from the same authoritative state the turn is priced on: the cast really paid
+     * its price, the caster is still this encounter's live participant, the victim is still alive and still a
+     * member of this same encounter, the two are still opposed, the victim is still inside this battlefield and the
+     * fang is still one of this cast's own. A same-side companion, a spectator, a bystander outside the roster,
+     * another encounter's unit and a body that left the zone all answer "no" - and a refused answer cancels the
+     * native call instead of rewriting it.</p>
+     */
+    private boolean evokerFangMayHit(EvokerFangsCast cast,
+                                     net.minecraft.world.entity.projectile.EvokerFangs fang, LivingEntity victim) {
+        if (cast == null || !cast.active() || !cast.committed() || evokerCast != cast) return false;
+        if (victim == null || fang == null) return false;
+        if (!evokerFangs.contains(fang)) return false;
+        if (finished || ending) return false;
+        EnemyState actorState = enemies.get(cast.actorId());
+        if (actorState == null || actorState.mob.level() != level) return false;
+        Mob actor = actorState.mob;
+        if (!actor.isAlive() || actor.isRemoved() || victim == actor) return false;
+        if (!victim.isAlive() || victim.isRemoved() || victim.level() != level) return false;
+        if (!isParticipant(victim) || !opposed(actor, victim)) return false;
+        return zone.contains(cellOf(victim));
+    }
+
+    /**
+     * Settle the one release: the frozen price is committed for a batch that really placed at least one fang.
+     *
+     * <p>The whole batch is re-proved immediately before the deduction - the same running cast, the exact bound
+     * bodies and goal, the same own turn and epoch, at least one really accepted fang and a balance that can still
+     * pay - and only a successful deduction closes the settlement as paid. A batch that cannot pay is withdrawn and
+     * destroyed in the same tick, so no free fang is ever left behind; and because {@link EvokerFangsCast#committed()}
+     * means "really paid", the fangs are harmless until that moment arrives.</p>
+     */
+    private void settleEvokerRelease(EnemyState state, EvokerFangsCast cast, EvokerFangsBridge.Receipt receipt) {
+        if (!cast.release(ticks)) return;
+        EvokerCastBinding binding = evokerBinding;
+        if (binding != null) {
+            try {
+                EvokerFangsBridge.stop(binding.actor(), binding.goal());
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] the native fang goal of {} failed to stop after its release",
+                        state.mob.getUUID(), failure);
+            }
+        }
+        int cost = cast.price();
+        boolean payable = !cast.closed() && !finished && !ending
+                && evokerCast == cast && evokerBinding == binding
+                && binding != null && state.mob == binding.actor() && state.mob.isAlive() && !state.mob.isRemoved()
+                && cast.actorId().toString().equals(queue.current()) && cast.epoch() == turnEpoch()
+                && cast.accepted() > 0 && state.ap >= cost;
+        LivingEntity placedAt = binding == null ? null : binding.target();
+        if (payable) {
+            state.ap -= cost;
+            state.paidActions++;
+            cast.commit(true);
+            journal.record("attack", BattleText.translatable(BattleText.KEY_ATTACK_EVOKER_FANGS,
+                    BattleText.name(state.mob),
+                    placedAt == null ? BattleText.literal("?") : BattleText.name(placedAt)));
+        } else {
+            // Nothing of this release may stay if it could not be paid for: withdraw, destroy, charge nothing.
+            cast.commit(false);
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_FANGS_CANCELLED,
+                    BattleText.name(state.mob)));
+            if (cast.accepted() > 0) {
+                Tactical.LOGGER.error("[Tactical] evoker fang cast of {} could not be settled (ap={}, cost={}, "
+                        + "accepted={}); withdrawing and destroying the batch", state.mob.getUUID(), state.ap, cost,
+                        cast.accepted());
+            }
+        }
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker fangs released session={} tick={} uuid={} offered={} "
+                            + "accepted={} payable={} committed={} cost={} ap={} paid={} releaseDeadline={}",
+                    session.sessionId(), ticks, state.mob.getUUID(), receipt.offered(), receipt.accepted(), payable,
+                    cast.committed(), cost, state.ap, state.paidActions, cast.releaseDeadlineTick());
+        }
+        sendState();
+        if (!cast.committed()) {
+            // Nothing is owed, nothing may stay, and the batch is over: the turn goes back.
+            stopEvokerCast(cast, true);
+            handBackEvokerTurn(cast);
+        }
+    }
+
+    /** Drop the fangs whose own native timeline has ended, so the held turn is only waiting for real entities. */
+    private void pruneEvokerFangs() {
+        evokerPendingFangs.removeIf(net.minecraft.world.entity.Entity::isRemoved);
+        evokerFangs.removeIf(fang -> {
+            if (fang.isRemoved() || !fang.isAlive()) {
+                try {
+                    ((TacticalEvokerFangsAccess) fang).tactical$releaseFangHitGuard();
+                } catch (RuntimeException ignored) {
+                    // The entity is already gone; its guard dies with it.
+                }
+                return true;
+            }
+            return false;
+        });
+    }
+
+    /**
+     * End this encounter's cast, wherever the exit came from. Authority first, entities second.
+     *
+     * <p>The order is the whole point: every fang of this cast is made harmless <em>before</em> any of them is
+     * removed, so there is no tick in which a withdrawn mark could leave a fang that still hurts somebody. The
+     * native goal is stopped and the borrowed pose given back afterwards, and the borrowed goal state is cleared
+     * exactly as a caster that never cast would hold it.</p>
+     *
+     * @param discard whether the exact entities this cast placed must also be removed now
+     */
+    private void stopEvokerCast(EvokerFangsCast cast, boolean discard) {
+        if (cast == null || evokerCast != cast) return;
+        EvokerCastBinding binding = evokerBinding;
+        // Detach from this controller first: a listener that this very cleanup triggers (an entity removal, a
+        // target event) then sees no running cast of this encounter and can never re-clean this batch.
+        evokerCast = null;
+        evokerBinding = null;
+        cast.end();
+        List<net.minecraft.world.entity.projectile.EvokerFangs> batch = new ArrayList<>(evokerFangs);
+        batch.addAll(evokerPendingFangs);
+        evokerFangs.clear();
+        evokerPendingFangs.clear();
+        evokerPendingStart = false;
+        for (net.minecraft.world.entity.projectile.EvokerFangs fang : batch) {
+            try {
+                ((TacticalEvokerFangsAccess) fang).tactical$releaseFangHitGuard();
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] could not withdraw the authority of a fang of {}", cast.actorId(),
+                        failure);
+            }
+        }
+        if (discard) {
+            for (net.minecraft.world.entity.projectile.EvokerFangs fang : batch) {
+                if (fang.isRemoved()) continue;
+                try {
+                    fang.discard();
+                } catch (RuntimeException failure) {
+                    Tactical.LOGGER.error("[Tactical] could not remove a fang of {}", cast.actorId(), failure);
+                }
+            }
+        }
+        if (binding == null) return;
+        net.minecraft.world.entity.monster.Evoker actor = binding.actor();
+        try {
+            EvokerFangsBridge.stop(actor, binding.goal());
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] the native fang goal of {} failed to stop after its cast",
+                    actor.getUUID(), failure);
+        } finally {
+            EvokerFangsBridge.clearSpellPose(actor);
+            // The borrowed target goes back only when this body still holds the very target this cast wrote; a
+            // target something else has since rewritten is never clobbered by this cleanup.
+            try {
+                if (actor.getTarget() == binding.target()) actor.setTarget(binding.previousTarget());
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] could not give the target of {} back after its cast",
+                        actor.getUUID(), failure);
+            }
+        }
+    }
+
+    /**
+     * End this encounter's cast for that exact body, wherever the exit came from.
+     *
+     * <p>Takes the body itself, not its id: the death scan and the roster exit both release a unit <em>after</em>
+     * removing its roster entry, so a lookup by id would find nothing and quietly leave the batch marked. A unit that
+     * leaves keeps its real position and its real damage; only the borrowed spell state and the fangs are given up.</p>
+     */
+    private void dropEvokerCastFor(Mob actor) {
+        EvokerFangsCast cast = evokerCast;
+        if (cast == null || actor == null) return;
+        // The exact instance, not an id: a same-UUID respawn or another encounter's body of the same type is a
+        // different creature and its own cast is not this one's to drop.
+        EvokerCastBinding binding = evokerBinding;
+        if (binding != null && binding.actor() != actor) return;
+        if (binding == null && !cast.actorId().equals(actor.getUUID())) return;
+        stopEvokerCast(cast, true);
+    }
+
+    /** End the running cast using whatever object this encounter still holds. */
+    private void dropEvokerCastOnExit() {
+        EvokerFangsCast cast = evokerCast;
+        if (cast == null) return;
+        Mob actor = evokerBinding != null ? evokerBinding.actor() : null;
+        stopEvokerCast(cast, true);
+        if (actor != null && actor instanceof net.minecraft.world.entity.monster.Evoker evoker) {
+            EvokerFangsBridge.clearCastState(evoker);
+        }
+    }
+
+    /**
+     * The one commit point for this family's borrowed spell: a wild caster admitted mid-spell is taken out of it here.
+     *
+     * <p>The pose counter and the synched spell id are cleared, and both goals' own warmup counters are returned to
+     * zero, so a body that joins this fight half way through somebody else's spell really starts this encounter's
+     * timeline - and its own animation is never inherited.</p>
+     */
+    private void installEvokerState(EnemyState state) {
+        if (state == null || state.mob.getType() != EntityType.EVOKER) return;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) return;
+        EvokerFangsBridge.clearCastState(evoker);
+        EvokerSummonBridge.clearCastState(evoker);
+    }
+
+    /**
+     * Give a caster back to its own vanilla tick and drop every transient of this family.
+     *
+     * <p>Idempotent, and it never moves, heals or re-positions the unit: a normal exit keeps its real final position
+     * and only the borrowed spell state is given back, with the fang batch withdrawn and removed first. A summoned
+     * child that leaves this encounter is temporary by construction, so it is also removed here - a temporary body
+     * released into the world would be a vex nobody's turn can end.</p>
+     */
+    private void releaseEvokerState(EnemyState state) {
+        if (state == null) return;
+        dropEvokerCastFor(state.mob);
+        dropEvokerSummonFor(state.mob);
+        if (isEncounterSummon(state.mob) && state.mob instanceof net.minecraft.world.entity.monster.Vex vex) {
+            // Its own roster entry is going away with this call, so the child itself goes too.
+            discardSummonChild(vex);
+        }
+        if (state.mob.getType() != EntityType.EVOKER) return;
+        if (state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker) {
+            EvokerFangsBridge.clearCastState(evoker);
+            EvokerSummonBridge.clearCastState(evoker);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // evoker summon: one native batch of children, admitted one by one
+    // ------------------------------------------------------------------
+
+    /** Whether this encounter is currently driving a native vex summon. */
+    private boolean evokerSummonBusy() {
+        return evokerSummonCast != null;
+    }
+
+    /** Whether that exact body is one of this encounter's own temporary summons. */
+    private static boolean isEncounterSummon(Mob mob) {
+        return mob instanceof com.tactical.neoforge.battle.TacticalSummonedVexAccess marked
+                && marked.tactical$isEncounterSummon();
+    }
+
+    /**
+     * Quoted price of one vex summon this own turn, or 0 for a body whose real summon goal cannot be reached.
+     *
+     * <p>The base price is configuration; the surcharge is this actor's own count of successful paid actions, exactly
+     * like every other main action. The same number is frozen into the running summon, so planning, admission and
+     * settlement can never disagree.</p>
+     */
+    private int evokerSummonCost(EnemyState state) {
+        if (state == null || !(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) return 0;
+        if (EvokerSummonBridge.installedGoal(evoker) == null) return 0;
+        return quote(intConfig(TacticalConfig.INSTANCE.evokerSummonVexApCost,
+                BattleRules.EVOKER_SUMMON_VEX_COST), state.paidActions);
+    }
+
+    /**
+     * How many living children of that exact parent this encounter really holds right now.
+     *
+     * <p>Three facts have to agree before a child counts: the body is alive in this level, the roster holds that
+     * exact instance and the world holds it too. A child whose roster entry, claim or entity disappeared no longer
+     * occupies its parent's batch.</p>
+     */
+    private int livingSummonsOf(Mob parent) {
+        if (parent == null) return 0;
+        int living = 0;
+        for (net.minecraft.world.entity.monster.Vex child : summonedVexes) {
+            if (child == null || child.isRemoved() || !child.isAlive() || child.level() != level) continue;
+            if (child.getOwner() != parent) continue;
+            EnemyState roster = enemies.get(child.getUUID());
+            if (roster == null || roster.mob != child) continue;
+            if (level.getEntity(child.getUUID()) != child) continue;
+            living++;
+        }
+        return living;
+    }
+
+    /** Whether that caster's own side still has a real free roster seat for one more child. */
+    private boolean summonSeatFree(EnemyState parent) {
+        if (parent == null) return false;
+        if (parent.side == BattleSide.PLAYER) return friendlyCount() < BattleParticipation.MAX_FRIENDLIES;
+        return hostileCount() < participantCap;
+    }
+
+    /**
+     * Whether this body may really start its one native vex summon right now.
+     *
+     * <p>Every gate at one moment: this exact family and a captured native summon goal, the acting turn with nothing
+     * in flight and no other spell of this body running, a free hostile seat in this encounter, no living batch of
+     * children of its own still standing, a body that really stands on the floor it was admitted on, an affordable
+     * frozen quote and a locked opposed opponent both bodies of which are inside this battlefield. A refusal leaves
+     * the world exactly as it was.</p>
+     */
+    private boolean evokerSummonReady(EnemyState state) {
+        if (state == null || evokerSummonCast != null || evokerCast != null || finished || ending) return false;
+        if (state.mob.getType() != EntityType.EVOKER) return false;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) return false;
+        if (EvokerSummonBridge.installedGoal(evoker) == null) return false;
+        if (!isActorTurn(state.mob) || isBusy()) return false;
+        // The exact claim, the world's own entity and this roster entry have to be the same body before anything is
+        // planned: a stale roster entry is not a caster.
+        if (BattleManager.findFor(state.mob.getUUID()) != this) return false;
+        if (level.getEntity(state.mob.getUUID()) != state.mob) return false;
+        // A real free seat on that body's own side has to exist before anything is planned: a release that could
+        // take no child in would only spend this body's own turn.
+        if (!summonSeatFree(state)) return false;
+        // One batch per parent turn is this ruleset's ceiling: any living child of this exact parent still standing
+        // in the field means the summon is simply not planned this turn.
+        if (livingSummonsOf(evoker) > 0) return false;
+        int cost = evokerSummonCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        LivingEntity opponent = actionOpponent(state);
+        if (opponent == null || !opponent.isAlive() || opponent.isRemoved()) return false;
+        if (opponent.level() != level || !isParticipant(opponent) || !opposed(state.mob, opponent)) return false;
+        if (!evokerStandsOnRealFloor(evoker)) return false;
+        return zone.contains(cellOf(evoker)) && zone.contains(cellOf(opponent));
+    }
+
+    /**
+     * Start that body's own native vex summon: point it at the locked opponent, start the goal vanilla installed,
+     * charge nothing yet.
+     *
+     * <p>Nothing is invented here. The target is set through the native setter and re-read afterwards, because a
+     * target change is an event and a listener may cancel it; the goal is the exact object captured from that body's
+     * own constructor; the warmup, the spell-casting pose, the birth points, the difficulty, the owner, the limited
+     * life, the team entry, the placement and the sound are all vanilla's. A launch that could not keep its target
+     * gives the borrowed spell state back.</p>
+     *
+     * @return true when this own turn now owns a running native summon
+     */
+    private boolean startEvokerSummon(EnemyState state) {
+        if (!evokerSummonReady(state)) return false;
+        net.minecraft.world.entity.monster.Evoker evoker =
+                (net.minecraft.world.entity.monster.Evoker) state.mob;
+        LivingEntity target = actionOpponent(state);
+        if (target == null) return false;
+        int cost = evokerSummonCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        net.minecraft.world.entity.ai.goal.Goal goal = EvokerSummonBridge.installedGoal(evoker);
+        if (goal == null) return false;
+        LivingEntity borrowed = evoker.getTarget();
+        long epoch = turnEpoch();
+        evokerSummonCast = new EvokerSummonCast(state.mob.getUUID(), target.getUUID(), epoch, cost, ticks);
+        evokerSummonBinding = new EvokerCastBinding(evoker, goal, target, borrowed);
+        evokerSummons.clear();
+        evokerSummonPending.clear();
+        evokerSummonUnits.clear();
+        evokerSummonTeams.clear();
+        summonBirths.clear();
+        summonMarkFailed = false;
+        // Vanilla's own order: the selector pass starts the goal and ticks its first frame in one pass. This decision
+        // is not that pass, so the frozen request waits for the next full-update tick and nothing is started here.
+        evokerSummonPendingStart = true;
+        state.mob.getNavigation().stop();
+        state.mob.setDeltaMovement(Vec3.ZERO);
+        state.mob.fallDistance = 0.0F;
+        journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CHARGE,
+                BattleText.name(state.mob), BattleText.name(target)));
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker summon frozen session={} tick={} uuid={} target={} "
+                            + "cost={} ap={} parity={} free={} livingChildren={} deferredStart=true",
+                    session.sessionId(), ticks, state.mob.getUUID(), target.getUUID(), cost, state.ap,
+                    (evoker.tickCount + evoker.getId()) % 2, participantCap - hostileCount(), livingSummonsOf(evoker));
+        }
+        sendState();
+        return true;
+    }
+
+    /**
+     * Advance the running summon by exactly one server tick, on the cadence vanilla's own selector uses.
+     *
+     * <p>The summon holds the turn ({@link #isBusy()} reports it), so no other unit is planned and nothing else may
+     * act while it charges. Before the release every tick re-proves the same facts the launch proved - the session
+     * and turn generation, the exact bound opponent, the still-installed goal and the frozen quote - and the one
+     * native goal tick is driven on the ticks where {@code (tickCount + id)} is even. The price is committed once, at
+     * the release, and only for a release that really registered at least one child; the children that release
+     * registered then keep their own roster seats and their own native clocks.</p>
+     */
+    private void tickEvokerSummon() {
+        EvokerSummonCast cast = evokerSummonCast;
+        if (cast == null) return;
+        EvokerCastBinding binding = evokerSummonBinding;
+        EnemyState state = enemies.get(cast.actorId());
+        if (state == null || binding == null || state.mob != binding.actor()
+                || !(state.mob instanceof net.minecraft.world.entity.monster.Evoker evoker)) {
+            stopEvokerSummon(cast, true);
+            handBackEvokerSummonTurn(cast);
+            return;
+        }
+        boolean sameTurn = !ending && !finished && state.mob.isAlive() && !state.mob.isRemoved()
+                && state.mob.level() == level && cast.actorId().toString().equals(queue.current())
+                && cast.epoch() == turnEpoch() && isParticipant(state.mob);
+        if (!sameTurn || !EvokerSummonBridge.stillInstalled(evoker, binding.goal())) {
+            // The turn the summon was launched in is over, or the goal this action launched is no longer the one
+            // installed: stop at once. A summon that never released charges nothing, and the children it never
+            // committed are removed.
+            Tactical.LOGGER.debug("[Tactical] evoker summon ended for {}: turn or goal no longer holds",
+                    state.mob.getUUID());
+            stopEvokerSummon(cast, true);
+            handBackEvokerSummonTurn(cast);
+            return;
+        }
+        // The borrowed pose is this encounter's countdown: under NoAI vanilla's own customServerAiStep never runs,
+        // so the 100 tick gesture this launch started is counted here and cleared when it is over.
+        EvokerSummonBridge.tickCastingPose(evoker);
+        LivingEntity locked = binding.target();
+        if (locked.isAlive() && !locked.isRemoved()) {
+            evoker.getLookControl().setLookAt(locked, evoker.getMaxHeadYRot(), evoker.getMaxHeadXRot());
+            evoker.getLookControl().tick();
+        }
+        boolean targetHolds = evokerSummonTargetHolds(state, locked, cast.targetId())
+                && (evokerSummonPendingStart || evoker.getTarget() == locked);
+        boolean cellsHold = evokerSummonCellsHold(evoker, locked);
+        if (!targetHolds || !cellsHold) {
+            // The opponent this summon was planned against is gone, hides, is no longer opposed or left the
+            // battlefield, or the caster no longer stands on the floor it was planned on: a spell is never re-aimed
+            // at somebody else, and nothing was released, so nothing is charged.
+            Tactical.LOGGER.debug("[Tactical] evoker summon abandoned for {}: the locked opponent or the ground it was "
+                    + "planned on no longer holds", state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                    BattleText.name(state.mob)));
+            stopEvokerSummon(cast, true);
+            handBackEvokerSummonTurn(cast);
+            return;
+        }
+        if (cast.chargeExpired(ticks)) {
+            // The abnormal ceiling: a goal that stopped advancing must not hold the turn forever. It is above the
+            // native warmup with slack, so it can never shorten a real charge.
+            Tactical.LOGGER.warn("[Tactical] evoker summon did not release within {} ticks; ending it for {}",
+                    EvokerSummonCast.CHARGE_DEADLINE_TICKS, state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                    BattleText.name(state.mob)));
+            stopEvokerSummon(cast, true);
+            handBackEvokerSummonTurn(cast);
+            return;
+        }
+        if (state.ap < cast.price()) {
+            // The frozen quote is re-checked before the release: a body that can no longer pay does not summon a paid
+            // batch, and nothing is charged.
+            Tactical.LOGGER.warn("[Tactical] evoker summon became unaffordable for {}; ending it before release",
+                    state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                    BattleText.name(state.mob)));
+            stopEvokerSummon(cast, true);
+            handBackEvokerSummonTurn(cast);
+            return;
+        }
+        if (!evokerGoalTickDue(evoker)) return;
+        if (evokerSummonPendingStart) {
+            boolean started;
+            try {
+                started = EvokerSummonBridge.start(evoker, binding.goal(), locked);
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] native evoker summon could not start for {}", evoker.getUUID(),
+                        failure);
+                started = false;
+            }
+            boolean launchHolds = started && evokerSummonCast == cast && evokerSummonBinding == binding
+                    && enemies.get(cast.actorId()) == state && !finished && !ending
+                    && state.mob.isAlive() && !state.mob.isRemoved()
+                    && cast.actorId().toString().equals(queue.current()) && cast.epoch() == turnEpoch()
+                    && evoker.getTarget() == locked
+                    && EvokerSummonBridge.stillInstalled(evoker, binding.goal());
+            if (!launchHolds) {
+                if (evoker.getTarget() == locked) evoker.setTarget(binding.previousTarget());
+                journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                        BattleText.name(state.mob)));
+                stopEvokerSummon(cast, true);
+                handBackEvokerSummonTurn(cast);
+                return;
+            }
+            evokerSummonPendingStart = false;
+            if (DeveloperTrace.enabled()) {
+                Tactical.LOGGER.info("[Tactical] dev-trace evoker summon start session={} tick={} uuid={} parity={} "
+                                + "warmup={} firstFrameSameTick=true", session.sessionId(), ticks, state.mob.getUUID(),
+                        (evoker.tickCount + evoker.getId()) % 2, EvokerSummonBridge.spellWarmup(evoker));
+            }
+        }
+        EvokerSummonBridge.Receipt receipt = EvokerSummonBridge.tick(evoker, binding.goal(), locked,
+                evokerSummonSink(cast, state, evoker));
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker summon frame session={} tick={} uuid={} warmup={} "
+                            + "free={} outcome={} offered={} accepted={} placements={}", session.sessionId(), ticks,
+                    state.mob.getUUID(), EvokerSummonBridge.spellWarmup(evoker), participantCap - hostileCount(),
+                    receipt.outcome(), receipt.offered(), receipt.accepted(), receipt.placements().size());
+        }
+        switch (receipt.outcome()) {
+            case CHARGING -> {
+                // Still charging: the native warmup counted down by one goal tick.
+            }
+            case RELEASED -> settleEvokerSummonRelease(state, cast, receipt);
+            case FAILED, ABORTED, REENTERED, NOT_INSTALLED -> {
+                // An uncommittable batch: the withdrawal comes first, then the exact children this release already
+                // admitted are removed, and nothing is charged. This own turn is never retried.
+                Tactical.LOGGER.warn("[Tactical] evoker summon of {} abandoned as {} (offered={}, accepted={}); "
+                                + "charging nothing", state.mob.getUUID(), receipt.outcome(), receipt.offered(),
+                        receipt.accepted());
+                journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                        BattleText.name(state.mob)));
+                stopEvokerSummon(cast, true);
+                handBackEvokerSummonTurn(cast);
+            }
+        }
+    }
+
+    /** Whether that child is still exactly the roster unit this encounter registered and the queue holds. */
+    private boolean summonChildRegistered(net.minecraft.world.entity.monster.Vex child) {
+        if (child == null || child.isRemoved() || !child.isAlive() || child.level() != level) return false;
+        EnemyState state = enemies.get(child.getUUID());
+        if (state == null || state.mob != child) return false;
+        if (level.getEntity(child.getUUID()) != child) return false;
+        if (BattleManager.findFor(child.getUUID()) != this) return false;
+        return queue.order().contains(child.getUUID().toString());
+    }
+
+    /**
+     * The locked opponent of one summon, re-proved from the live world.
+     *
+     * <p>The same answer is used every driven tick and once more at the commit, so an opponent that left, died or
+     * stopped being opposed inside the native callback cannot be charged for.</p>
+     */
+    private boolean evokerSummonTargetHolds(EnemyState state, LivingEntity locked, UUID expectedTarget) {
+        if (state == null || locked == null || expectedTarget == null) return false;
+        EnemyState live = enemies.get(state.mob.getUUID());
+        if (live == null || live != state) return false;
+        if (!expectedTarget.equals(locked.getUUID())) return false;
+        if (!locked.isAlive() || locked.isRemoved() || locked.level() != level) return false;
+        return isParticipant(locked) && opposed(state.mob, locked);
+    }
+
+    /** Both bodies of one summon really inside this battlefield, on the floor it was planned from. */
+    private boolean evokerSummonCellsHold(net.minecraft.world.entity.monster.Evoker evoker, LivingEntity locked) {
+        if (evoker == null || locked == null) return false;
+        return zone.contains(cellOf(evoker)) && zone.contains(cellOf(locked))
+                && evokerStandsOnRealFloor(evoker);
+    }
+
+    /**
+     * Settle the one release: the frozen price is committed for a batch that really registered at least one child.
+     *
+     * <p>The whole batch is re-proved immediately before the deduction - the same running summon, the exact bound
+     * bodies and goal, the same own turn and epoch, at least one child really admitted and a balance that can still
+     * pay - and only a successful deduction closes the settlement as paid. Vanilla's own placement events are replayed
+     * here, after the money, and only for the exact children this settlement kept. A batch that cannot pay is
+     * withdrawn and its children removed in the same tick, so no free child is ever left behind.</p>
+     */
+    private void settleEvokerSummonRelease(EnemyState state, EvokerSummonCast cast,
+                                           EvokerSummonBridge.Receipt receipt) {
+        if (!cast.release(ticks)) return;
+        EvokerCastBinding binding = evokerSummonBinding;
+        if (binding != null) {
+            try {
+                EvokerSummonBridge.stop(binding.actor(), binding.goal());
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] the native summon goal of {} failed to stop after its release",
+                        state.mob.getUUID(), failure);
+            }
+        }
+        int cost = cast.price();
+        // The commit re-proves the same facts every driven tick proved, and it proves the batch itself once more:
+        // every child this release registered still has to be the same live entity, in this exact roster entry, under
+        // this encounter's own claim and inside the real turn queue. A batch that any synchronous callback made
+        // incomplete is not a batch this encounter may charge for.
+        boolean batchComplete = !evokerSummons.isEmpty();
+        for (net.minecraft.world.entity.monster.Vex child : evokerSummons) {
+            if (!summonChildRegistered(child)) {
+                batchComplete = false;
+                break;
+            }
+        }
+        boolean bindingGone = binding == null || binding.actor() != state.mob;
+        boolean payable = !cast.closed() && !finished && !ending
+                && evokerSummonCast == cast && evokerSummonBinding == binding && !bindingGone
+                && state.mob.isAlive() && !state.mob.isRemoved()
+                && state.mob.level() == level && BattleManager.findFor(state.mob.getUUID()) == this
+                && level.getEntity(state.mob.getUUID()) == state.mob
+                && cast.actorId().toString().equals(queue.current()) && cast.epoch() == turnEpoch()
+                && EvokerSummonBridge.stillInstalled((net.minecraft.world.entity.monster.Evoker) state.mob,
+                        binding.goal())
+                && evokerSummonTargetHolds(state, binding.target(), cast.targetId())
+                && batchComplete && state.ap >= cost;
+        if (payable) {
+            state.ap -= cost;
+            state.paidActions++;
+            cast.commit(true);
+            // The children are this encounter's now: their marks stay, their roster seats stay and their own native
+            // limited life keeps running from the lifetime vanilla gave them.
+            for (net.minecraft.world.entity.monster.Vex child : evokerSummons) {
+                if (!summonedVexes.contains(child)) summonedVexes.add(child);
+            }
+            journal.record("attack", BattleText.translatable(BattleText.KEY_ATTACK_EVOKER_SUMMON,
+                    BattleText.name(state.mob), BattleText.literal(Integer.toString(evokerSummons.size()))));
+            java.util.Set<UUID> committedChildren = new java.util.HashSet<>();
+            for (net.minecraft.world.entity.monster.Vex child : evokerSummons) {
+                committedChildren.add(child.getUUID());
+            }
+            EvokerSummonBridge.announcePlacements(level, receipt, committedChildren::contains);
+        } else {
+            // Nothing of this release may stay if it could not be paid for: withdraw, remove, charge nothing.
+            cast.commit(false);
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_EVOKER_SUMMON_CANCELLED,
+                    BattleText.name(state.mob)));
+            if (!evokerSummons.isEmpty()) {
+                Tactical.LOGGER.error("[Tactical] evoker summon of {} could not be settled (ap={}, cost={}, "
+                                + "children={}, complete={}); withdrawing and removing the batch", state.mob.getUUID(),
+                        state.ap, cost, evokerSummons.size(), batchComplete);
+            }
+        }
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker summon released session={} tick={} uuid={} offered={} "
+                            + "accepted={} placements={} payable={} committed={} cost={} ap={} paid={}",
+                    session.sessionId(), ticks, state.mob.getUUID(), receipt.offered(), receipt.accepted(),
+                    receipt.placements().size(), payable, cast.committed(), cost, state.ap, state.paidActions);
+        }
+        // The cast is over either way: committed children live on as roster units, an uncommitted batch is removed.
+        stopEvokerSummon(cast, !cast.committed());
+        sendState();
+        handBackEvokerSummonTurn(cast);
+    }
+
+    /**
+     * Hand the turn back on, but only when it is still this summon's own turn.
+     *
+     * <p>A listener inside the native release may have ended the encounter or moved the queue past this actor before
+     * the drive returned, and withdrawing a summon must never consume the next actor's own turn.</p>
+     */
+    private void handBackEvokerSummonTurn(EvokerSummonCast cast) {
+        if (cast == null || finished || ending) return;
+        if (cast.epoch() != turnEpoch()) return;
+        if (!cast.actorId().toString().equals(queue.current())) return;
+        advanceTurn();
+    }
+
+    /**
+     * The encounter's own admission questions for each child of this running summon.
+     *
+     * <p>Asked before anything is created (the candidate's own column and zone), before the child may join the world
+     * (the exact native birth point, the real static body box at it, the live seat count on the caster's own side and
+     * the caster's own still valid standing) and after the world really registered it (the ordinary admission
+     * transaction, one queue entry and its own resources, re-proved once more after every synchronous callback
+     * returned). A candidate this encounter could not mark is never placed at all, and a batch whose mark could not be
+     * written is abandoned as a whole.</p>
+     */
+    private EvokerSummonBridge.SummonSink evokerSummonSink(EvokerSummonCast cast, EnemyState state,
+            net.minecraft.world.entity.monster.Evoker evoker) {
+        return new EvokerSummonBridge.SummonSink() {
+            @Override
+            public boolean candidateAllowed(BlockPos candidate) {
+                // The pre-create gate: this candidate's own column and zone, asked before the entity is created and
+                // therefore before the difficulty roll, the owner and the lifetime are written.
+                if (!cast.active() || evokerSummonCast != cast) return false;
+                if (candidate == null) return false;
+                if (candidate.getY() < level.getMinBuildHeight() || candidate.getY() >= level.getMaxBuildHeight()) {
+                    return false;
+                }
+                if (!AmphibiousMovement.loaded(level, candidate)) return false;
+                if (!zone.contains(new GridPos(candidate.getX(), candidate.getY(), candidate.getZ()))) return false;
+                // The candidate block itself has to be part of a loaded column, which the birth box below proves
+                // again; asking here keeps an unloaded column from being read at all.
+                return level.hasChunkAt(candidate);
+            }
+
+            @Override
+            public void created(net.minecraft.world.entity.monster.Vex vex, BlockPos candidate) {
+                // Marked before it can join: from this instant the body is battle-transient, so a child that joins
+                // and is then abandoned can still be found and removed, and no save can keep it. A candidate whose
+                // exact mark could not be written is never added - and because nobody could prove it, the whole
+                // batch is abandoned instead of being partly committed.
+                if (vex == null) return;
+                if (!(vex instanceof com.tactical.neoforge.battle.TacticalSummonedVexAccess marked)) {
+                    summonMarkFailed = true;
+                    Tactical.LOGGER.error("[Tactical] a summon candidate of {} carries no mark seam",
+                            state.mob.getUUID());
+                    return;
+                }
+                try {
+                    marked.tactical$bindSummonMark(session.sessionId());
+                } catch (RuntimeException failure) {
+                    summonMarkFailed = true;
+                    Tactical.LOGGER.error("[Tactical] could not mark a summon candidate of {}",
+                            state.mob.getUUID(), failure);
+                    return;
+                }
+                if (candidate == null) {
+                    summonMarkFailed = true;
+                    Tactical.LOGGER.error("[Tactical] a summon candidate of {} has no provable birth point",
+                            state.mob.getUUID());
+                    return;
+                }
+                // The exact native birth this candidate was decided for, kept until the child is placed.
+                // The exact native birth this candidate was decided for, kept until the child is placed. Vanilla's
+                // own moveTo(BlockPos) uses getBottomCenter() - the block's bottom centre - so that is the feet point
+                // this encounter proves, not the block's middle.
+                summonBirths.put(vex, candidate.getBottomCenter());
+                evokerSummonPending.add(vex);
+            }
+
+            @Override
+            public boolean admit(net.minecraft.world.entity.monster.Vex vex) {
+                // The live re-checks, at the very moment the native body is about to add this child: the same cast,
+                // the same caster, a real free seat on that caster's side, an owned claim that belongs to nobody yet,
+                // the exact native birth point, and a real body box the world holds there.
+                if (vex == null || !cast.active() || evokerSummonCast != cast) return false;
+                if (summonMarkFailed || !isEncounterSummon(vex)) return false;
+                if (!summonBirths.containsKey(vex)) return false;
+                EnemyState live = enemies.get(cast.actorId());
+                if (live == null || live != state) return false;
+                if (finished || ending || !live.mob.isAlive() || live.mob.isRemoved() || live.mob.level() != level) {
+                    return false;
+                }
+                if (BattleManager.findFor(live.mob.getUUID()) != ServerBattle.this) return false;
+                if (level.getEntity(live.mob.getUUID()) != live.mob) return false;
+                if (!isParticipant(live.mob)) return false;
+                if (vex.getOwner() != live.mob) return false;
+                if (vex.level() != level || vex.isRemoved() || !vex.isAlive()) return false;
+                if (enemies.containsKey(vex.getUUID())) return false;
+                if (BattleManager.findFor(vex.getUUID()) != null) return false;
+                if (!summonSeatFree(live)) return false;
+                return summonBirthBoxHolds(vex, summonBirths.get(vex));
+            }
+
+            @Override
+            public boolean birthBoxHolds(net.minecraft.world.entity.monster.Vex vex) {
+                return summonBirthBoxHolds(vex, summonBirths.get(vex));
+            }
+            @Override
+            public boolean accepted(net.minecraft.world.entity.monster.Vex vex) {
+                if (vex == null) return false;
+                if (!cast.active() || evokerSummonCast != cast) {
+                    // A listener may have ended this cast before the world returned; such a child must never be
+                    // appended to a batch that no longer owns anything.
+                    evokerSummonPending.remove(vex);
+                    summonBirths.remove(vex);
+                    admitResidue(vex);
+                    return false;
+                }
+                Vec3 birth = summonBirths.get(vex);
+                if (birth == null || !summonSeatFree(state)) {
+                    evokerSummonPending.remove(vex);
+                    admitResidue(vex);
+                    return false;
+                }
+                GridPos cell = new GridPos(Mth.floor(birth.x), Mth.floor(birth.y), Mth.floor(birth.z));
+                EnemyState admitted;
+                try {
+                    admitted = ServerBattle.this.admit(vex, cell, birth, state.side, true);
+                } catch (RuntimeException failure) {
+                    // An exception inside the admission callback makes this batch uncommittable: the controller
+                    // reports ABORTED/FAILED and withdraws everything, so nothing of it is ever charged.
+                    if (!enemies.containsKey(vex.getUUID())) BattleManager.releaseActor(ServerBattle.this, vex.getUUID());
+                    evokerSummonPending.remove(vex);
+                    summonBirths.remove(vex);
+                    admitResidue(vex);
+                    throw failure;
+                }
+                if (admitted == null) {
+                    evokerSummonPending.remove(vex);
+                    admitResidue(vex);
+                    return false;
+                }
+                try {
+                    queue.add(vex.getUUID().toString(), TacticalAttributes.chargeRate(vex, admitted.initiative));
+                    refreshTacticalAttributes();
+                } catch (RuntimeException failure) {
+                    // The same rule for the queue and the attribute refresh: this unit is given back and the whole
+                    // batch is abandoned, because a half-registered child is not a registered child.
+                    dropSummonUnit(admitted);
+                    evokerSummonPending.remove(vex);
+                    summonBirths.remove(vex);
+                    throw failure;
+                }
+                // Every synchronous callback the admission and the refresh ran has returned: the same running cast,
+                // the same exact child and its live roster seat are re-proved once more before it counts.
+                boolean holds = cast.active() && evokerSummonCast == cast && !finished && !ending
+                        && enemies.get(cast.actorId()) == state && state.mob.isAlive() && !state.mob.isRemoved()
+                        && level.getEntity(vex.getUUID()) == vex && !vex.isRemoved() && vex.isAlive()
+                        && enemies.get(vex.getUUID()) == admitted && admitted.mob == vex
+                        && BattleManager.findFor(vex.getUUID()) == ServerBattle.this
+                        && queue.order().contains(vex.getUUID().toString());
+                if (!holds) {
+                    dropSummonUnit(admitted);
+                    evokerSummonPending.remove(vex);
+                    summonBirths.remove(vex);
+                    summonMarkFailed = true;
+                    Tactical.LOGGER.error("[Tactical] a summon of {} lost its registration inside the native callback",
+                            state.mob.getUUID());
+                    return false;
+                }
+                evokerSummonPending.remove(vex);
+                summonBirths.remove(vex);
+                evokerSummons.add(vex);
+                evokerSummonUnits.add(admitted);
+                cast.accept();
+                if (DeveloperTrace.enabled()) {
+                    Tactical.LOGGER.info("[Tactical] dev-trace evoker summon child session={} tick={} uuid={} "
+                                    + "parent={} cell={} ap={} seatsLeft={}", session.sessionId(), ticks,
+                            vex.getUUID(), state.mob.getUUID(), cell, admitted.ap,
+                            state.side == BattleSide.PLAYER
+                                    ? BattleParticipation.MAX_FRIENDLIES - friendlyCount()
+                                    : participantCap - hostileCount());
+                }
+                return true;
+            }
+
+            @Override
+            public void teamJoined(net.minecraft.world.entity.monster.Vex vex,
+                                   net.minecraft.world.scores.PlayerTeam assigned,
+                                   net.minecraft.world.scores.PlayerTeam previous) {
+                // The exact membership vanilla wrote for this child, kept so an abandoned batch gives back exactly
+                // that one entry and restores exactly the membership it replaced.
+                if (vex == null) return;
+                evokerSummonTeams.put(vex, new net.minecraft.world.scores.PlayerTeam[]{assigned, previous});
+            }
+
+            @Override
+            public void refused(net.minecraft.world.entity.monster.Vex vex) {
+                // The current candidate never became a roster unit: the ordinary residue path is what a body that
+                // really joined before the world answered leaves behind, so it is used for both.
+                if (vex != null) {
+                    evokerSummonPending.remove(vex);
+                    summonBirths.remove(vex);
+                    evokerSummons.remove(vex);
+                }
+                admitResidue(vex);
+            }
+
+            @Override
+            public boolean aborted() {
+                if (summonMarkFailed) return true;
+                EnemyState live = enemies.get(cast.actorId());
+                if (live == null || live != state) return true;
+                if (finished || ending || !cast.active()) return true;
+                if (!live.mob.isAlive() || live.mob.isRemoved() || live.mob.level() != level) return true;
+                if (BattleManager.findFor(live.mob.getUUID()) != ServerBattle.this) return true;
+                return !isParticipant(live.mob);
+            }
+        };
+    }
+
+    /**
+     * The real static body box of that child at the exact native birth point vanilla computed for it.
+     *
+     * <p>Nothing is moved to make a candidate fit: the born point is the point this encounter either takes or
+     * refuses. The box is proved with the same static swept rule this encounter's own flight uses - world bounds,
+     * world border, loaded columns first, then blocks, liquid, hazards, the battlefield and every other living body's
+     * real box, the caster's included and the child itself excluded - so a child born inside a wall, a pool, a
+     * hazard, the caster's own body or another unit is refused instead of being a body this encounter has to
+     * explain later.</p>
+     */
+    private boolean summonBirthBoxHolds(net.minecraft.world.entity.monster.Vex vex, Vec3 birth) {
+        if (vex == null || birth == null) return false;
+        AABB box = BodyGeometry.bodyAt(vex, birth);
+        if (box == null) return false;
+        // The same static rule a flight leg is proved with: chunk/zone/border first, nothing read before that.
+        if (box.minY < level.getMinBuildHeight() || box.maxY > level.getMaxBuildHeight()) return false;
+        if (!level.getWorldBorder().isWithinBounds(box)) return false;
+        if (!BodyGeometry.loaded(level, box)) return false;
+        if (!BodyGeometry.boxInsideZone(box, zone::contains)) return false;
+        // BodyGeometry.sliceClear is the encounter's own static sweep: blocks, liquid, every hazard, every other
+        // living body's real box (this child is the excluded actor) and the battlefield boundary.
+        return BodyGeometry.sliceClear(level, vex, birth, birth, zone::contains);
+    }
+
+    /**
+     * Drop this candidate from the encounter without ever trusting a removal.
+     *
+     * <p>The mark is never withdrawn: it keeps this exact body out of any save and out of every other path's
+     * recruitment for the rest of its life, so a removal that fails leaves a marked, harmless child rather than a
+     * savable one. The team entry vanilla wrote for it goes back only where it is still exactly that entry, and only
+     * after the entity itself was really removed.</p>
+     */
+    private void admitResidue(net.minecraft.world.entity.monster.Vex vex) {
+        if (vex == null) return;
+        summonBirths.remove(vex);
+        summonedVexes.remove(vex);
+        net.minecraft.world.scores.PlayerTeam[] teams = evokerSummonTeams.remove(vex);
+        boolean removed = discardSummonChild(vex);
+        if (teams != null) EvokerSummonBridge.giveBackTeamEntry(level, vex, teams[0], teams[1]);
+        if (!removed && DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace a refused summon of this encounter is still in the world "
+                    + "uuid={} marked=true", vex.getUUID());
+        }
+    }
+
+    /** Remove one child this encounter summoned; the mark stays on the instance until the entity is really gone. */
+    private boolean discardSummonChild(net.minecraft.world.entity.monster.Vex vex) {
+        if (vex == null) return true;
+        if (vex.isRemoved()) return true;
+        try {
+            // Authority is not withdrawn here on purpose: a saving rule released before a removal that could still
+            // fail would leave a body this encounter can no longer name but the world would happily save.
+            vex.discard();
+            return true;
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not remove a summon of this encounter {}", vex.getUUID(), failure);
+            return false;
+        }
+    }
+
+    /**
+     * Remove one uncommitted child from the roster, the queue and the world, giving nothing back to vanilla.
+     *
+     * <p>Every step is driven from that unit's exact state, and every step that can run a callback is isolated: a
+     * target event that throws must not leave the rest of the batch registered. The team membership this cast really
+     * wrote is restored from the snapshot taken <em>before</em> the entry is forgotten, and only after the entity was
+     * really removed - a native removal of the body itself is what clears the current membership on the server's
+     * scoreboard.</p>
+     */
+    private void dropSummonUnit(EnemyState state) {
+        if (state == null || state.mob == null) return;
+        Mob body = state.mob;
+        net.minecraft.world.scores.PlayerTeam[] teams = null;
+        if (body instanceof net.minecraft.world.entity.monster.Vex vex) {
+            teams = evokerSummonTeams.get(vex);
+            evokerSummons.remove(vex);
+            summonedVexes.remove(vex);
+            summonBirths.remove(vex);
+        }
+        enemies.remove(body.getUUID());
+        queue.remove(body.getUUID().toString());
+        try {
+            terrainFall.end(body.getUUID());
+            BattleEffects.forget(body);
+            motion.release(body.getUUID());
+            ai.remove(body);
+            BattleManager.releaseActor(this, body.getUUID());
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not detach a summon of this encounter cleanly {}",
+                    body.getUUID(), failure);
+        }
+        try {
+            body.setTarget(null);
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not clear the target of a summon of this encounter {}",
+                    body.getUUID(), failure);
+        }
+        if (body instanceof net.minecraft.world.entity.monster.Vex vex) {
+            evokerSummonTeams.remove(vex);
+            boolean removed = discardSummonChild(vex);
+            if (removed && teams != null) {
+                EvokerSummonBridge.giveBackTeamEntry(level, vex, teams[0], teams[1]);
+            }
+        }
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace evoker summon withdrawn session={} tick={} uuid={}",
+                    session.sessionId(), ticks, body.getUUID());
+        }
+    }
+
+    /**
+     * End this encounter's summon, wherever the exit came from. Detach first, roster second, entities third.
+     *
+     * <p>The order is the whole point: the controller stops owning the cast before anything it holds is touched, so a
+     * listener this cleanup triggers can never re-enter it; the exact children this release admitted leave the roster
+     * before their entities are removed; and no child is ever unmarked, so a removal that fails leaves a
+     * battle-transient body instead of a savable one.</p>
+     *
+     * @param discard whether the exact children and candidates this summon produced must also be removed now
+     */
+    private void stopEvokerSummon(EvokerSummonCast cast, boolean discard) {
+        if (cast == null || evokerSummonCast != cast) return;
+        // A settled, paid batch can never be undone from here: the children of a committed summon outlive any later
+        // exit of their caster, so a placement listener that ends the parent may not take them with it.
+        if (cast.committed()) discard = false;
+        EvokerCastBinding binding = evokerSummonBinding;
+        evokerSummonCast = null;
+        evokerSummonBinding = null;
+        cast.end();
+        java.util.List<net.minecraft.world.entity.monster.Vex> batch = new ArrayList<>(evokerSummons);
+        batch.addAll(evokerSummonPending);
+        java.util.List<EnemyState> units = new ArrayList<>(evokerSummonUnits);
+        evokerSummons.clear();
+        evokerSummonPending.clear();
+        evokerSummonUnits.clear();
+        evokerSummonPendingStart = false;
+        summonBirths.clear();
+        if (discard) {
+            for (EnemyState unit : units) dropSummonUnit(unit);
+            for (net.minecraft.world.entity.monster.Vex child : batch) admitResidue(child);
+        } else {
+            // A committed batch keeps its children and their native team membership; only the transient bookkeeping
+            // of the cast goes.
+            evokerSummonTeams.clear();
+        }
+        if (binding == null) return;
+        net.minecraft.world.entity.monster.Evoker actor = binding.actor();
+        try {
+            EvokerSummonBridge.stop(actor, binding.goal());
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] the native summon goal of {} failed to stop after its cast",
+                    actor.getUUID(), failure);
+        } finally {
+            EvokerSummonBridge.clearSpellPose(actor);
+            // The borrowed target goes back only when this body still holds the very target this summon wrote.
+            try {
+                if (actor.getTarget() == binding.target()) actor.setTarget(binding.previousTarget());
+            } catch (RuntimeException failure) {
+                Tactical.LOGGER.error("[Tactical] could not give the target of {} back after its summon",
+                        actor.getUUID(), failure);
+            }
+        }
+    }
+
+    /**
+     * End this encounter's summon for that exact body, wherever the exit came from.
+     *
+     * <p>Takes the body itself, not its id: the death scan and the roster exit both release a unit <em>after</em>
+     * removing its roster entry, so a lookup by id would find nothing and quietly leave the batch running.</p>
+     */
+    private void dropEvokerSummonFor(Mob actor) {
+        EvokerSummonCast cast = evokerSummonCast;
+        if (cast == null || actor == null) return;
+        EvokerCastBinding binding = evokerSummonBinding;
+        if (binding != null && binding.actor() != actor) return;
+        if (binding == null && !cast.actorId().equals(actor.getUUID())) return;
+        stopEvokerSummon(cast, true);
+    }
+
+    /** End the running summon using whatever object this encounter still holds. */
+    private void dropEvokerSummonOnExit() {
+        EvokerSummonCast cast = evokerSummonCast;
+        if (cast == null) return;
+        Mob actor = evokerSummonBinding != null ? evokerSummonBinding.actor() : null;
+        stopEvokerSummon(cast, true);
+        if (actor instanceof net.minecraft.world.entity.monster.Evoker evoker) {
+            EvokerSummonBridge.clearCastState(evoker);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // vex charge: one native flight, driven frame by frame
+    // ------------------------------------------------------------------
+
+    /** Whether this encounter is currently flying a native vex charge. */
+    private boolean vexChargeBusy() {
+        return vexCharge != null;
+    }
+
+    /**
+     * Quoted price of one charge this own turn, or 0 for a body whose real charge goal cannot be reached.
+     *
+     * <p>The base price is configuration; the surcharge is this actor's own count of successful paid actions, exactly
+     * like every other main action. The same number is frozen into the flight, so planning, admission and the one
+     * take-off can never disagree.</p>
+     */
+    private int vexChargeCost(EnemyState state) {
+        if (state == null || !(state.mob instanceof net.minecraft.world.entity.monster.Vex vex)) return 0;
+        if (state.mob.getType() != EntityType.VEX) return 0;
+        if (VexChargeBridge.installedGoal(vex) == null) return 0;
+        return quote(intConfig(TacticalConfig.INSTANCE.vexChargeApCost,
+                BattleRules.VEX_CHARGE_COST), state.paidActions);
+    }
+
+    /**
+     * Whether that exact body may really launch its one native charge right now.
+     *
+     * <p>Every gate at one moment: the exact vanilla vex type and a captured native charge goal, the acting turn with
+     * nothing in flight and no charge already running, this own turn's one-charge quota unused, an affordable frozen
+     * quote, a locked opposed opponent at more than two and at most eight blocks of real distance, both bodies inside
+     * this battlefield, and an open three-dimensional channel to the first point where this body's own box would
+     * really touch the opponent. A refusal leaves the world exactly as it was.</p>
+     */
+    private boolean vexChargeReady(EnemyState state) {
+        if (state == null || vexCharge != null || finished || ending) return false;
+        if (state.mob.getType() != EntityType.VEX) return false;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Vex vex)) return false;
+        if (VexChargeBridge.installedGoal(vex) == null) return false;
+        if (!isActorTurn(state.mob) || isBusy()) return false;
+        // One charge per own turn: the epoch it was last launched in cannot be the epoch it is planned in now.
+        if (state.vexChargeEpoch == turnEpoch()) return false;
+        int cost = vexChargeCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        LivingEntity opponent = actionOpponent(state);
+        if (opponent == null || !opponent.isAlive() || opponent.isRemoved() || opponent.level() != level) return false;
+        if (!isParticipant(opponent) || !opposed(state.mob, opponent)) return false;
+        if (!zone.contains(cellOf(vex)) || !zone.contains(cellOf(opponent))) return false;
+        double distance = vex.position().distanceTo(opponent.position());
+        if (distance <= BattleRules.VEX_CHARGE_MIN_RANGE || distance > BattleRules.VEX_CHARGE_MAX_RANGE) return false;
+        return vexChargeChannelClear(vex, opponent);
+    }
+
+    /**
+     * Whether this body can really reach the first contact point through open air.
+     *
+     * <p>Resolved along the same ray the native goal aims down - this body's own position to the opponent's eyes -
+     * and stopped at the first sample where the two real body boxes would touch: what has to be open is the way to
+     * that contact, never the room behind the opponent. The same sweep proof the flight itself uses is asked here,
+     * so planning and execution cannot disagree about the channel.</p>
+     */
+    private boolean vexChargeChannelClear(net.minecraft.world.entity.monster.Vex vex, LivingEntity target) {
+        Vec3 from = vex.position();
+        Vec3 eyes = target.getEyePosition();
+        Vec3 direction = eyes.subtract(from);
+        double length = direction.length();
+        if (length <= 1.0E-6D) return false;
+        Vec3 unit = direction.scale(1.0D / length);
+        if (BodyGeometry.bodyAt(vex, from) == null) return false;
+        AABB victim = target.getBoundingBox();
+        // The channel is proved leg by leg up to the first sample whose whole body box really touches the opponent,
+        // and that last leg is included: the 0.2 blocks before the contact are part of the way there. Nothing behind
+        // the opponent is asked about, and the whole channel stays inside this charge's own reach from its start.
+        double limit = Math.min(length, BattleRules.VEX_CHARGE_MAX_RANGE);
+        double step = 0.2D;
+        Vec3 previous = from;
+        for (double travelled = step; ; travelled += step) {
+            double at = Math.min(travelled, limit);
+            Vec3 point = from.add(unit.scale(at));
+            if (!vexChargeSweepAllowed(vex, previous, point, target)) return false;
+            AABB box = BodyGeometry.bodyAt(vex, point);
+            if (box == null) return false;
+            if (box.intersects(victim)) return true;
+            if (at >= limit) return false;
+            previous = point;
+        }
+    }
+
+    /**
+     * The real swept body of this flight between those feet, as this battlefield holds it.
+     *
+     * <p>Chunk columns and the battlefield first, then solid blocks, every liquid, every hazard and every other
+     * living body's real box. The one body this flight may enter is the opponent it is aimed at, and only for the
+     * single native contact at the end of it - every other unit, member or bystander, is a collision.</p>
+     */
+    private boolean vexChargeSweepAllowed(net.minecraft.world.entity.monster.Vex vex, Vec3 from, Vec3 to,
+                                          LivingEntity target) {
+        AABB box = BodyGeometry.swept(vex, from, to);
+        if (box == null) return false;
+        if (box.minY < level.getMinBuildHeight() || box.maxY > level.getMaxBuildHeight()) return false;
+        if (!level.getWorldBorder().isWithinBounds(box)) return false;
+        if (!BodyGeometry.loaded(level, box)) return false;
+        if (!BodyGeometry.boxInsideZone(box, zone::contains)) return false;
+        // Real block collisions only: the world's own collision query for this body, so a collidable opponent is never
+        // counted once as a block and once as a body.
+        if (!blockCollisionsEmpty(vex, box)) return false;
+        if (BodyGeometry.wetted(level, box)) return false;
+        if (BodyGeometry.hazardous(level, box)) return false;
+        return level.getEntities(vex, box, other -> other != target && !other.isSpectator() && other.isAlive()
+                && (other instanceof LivingEntity || other.canBeCollidedWith())).isEmpty();
+    }
+
+    /** Whether no block shape really collides with that whole body box. */
+    private boolean blockCollisionsEmpty(net.minecraft.world.entity.Entity body, AABB box) {
+        for (net.minecraft.world.phys.shapes.VoxelShape shape : level.getBlockCollisions(body, box)) {
+            if (!shape.isEmpty()) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Start that body's own native charge: point it at the locked opponent, start the goal vanilla installed, charge
+     * nothing yet.
+     *
+     * <p>Nothing is invented here. The target is set through the native setter and re-read afterwards, the goal is the
+     * exact object captured from that body's own constructor, and the wanted eye point, the acceleration, the charge
+     * pose and sound and the native body-box contact are all vanilla's. The frozen price is only committed by the
+     * first legal real displacement of the flight.</p>
+     *
+     * @return true when this own turn now owns a running native charge
+     */
+    private boolean startVexCharge(EnemyState state) {
+        if (!vexChargeReady(state)) return false;
+        net.minecraft.world.entity.monster.Vex vex = (net.minecraft.world.entity.monster.Vex) state.mob;
+        LivingEntity target = actionOpponent(state);
+        if (target == null) return false;
+        int cost = vexChargeCost(state);
+        if (cost <= 0 || state.ap < cost) return false;
+        net.minecraft.world.entity.ai.goal.Goal goal = VexChargeBridge.installedGoal(vex);
+        if (goal == null) return false;
+        LivingEntity borrowed = vex.getTarget();
+        long epoch = turnEpoch();
+        boolean started;
+        try {
+            started = VexChargeBridge.start(vex, goal, target);
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] native vex charge could not start for {}", vex.getUUID(), failure);
+            started = false;
+        }
+        // The native setter and the goal's own start may have run listeners: the launch only counts if this very
+        // turn, this very body, this very goal object and this very opponent still hold afterwards.
+        boolean launchHolds = started && !finished && !ending && state.mob.isAlive() && !state.mob.isRemoved()
+                && state.mob.level() == level && state.mob.getUUID().toString().equals(queue.current())
+                && epoch == turnEpoch() && isParticipant(state.mob) && vex.getTarget() == target
+                && VexChargeBridge.stillInstalled(vex, goal);
+        if (!launchHolds) {
+            if (vex.getTarget() == target) vex.setTarget(borrowed);
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_NO_VEX_CHARGE,
+                    BattleText.name(state.mob)));
+            sendState();
+            return false;
+        }
+        vexCharge = new VexChargeCast(state.mob.getUUID(), target.getUUID(), epoch, cost, ticks);
+        vexChargeBinding = new VexChargeBinding(vex, goal, target, borrowed, vex.position());
+        vexChargeLastLegalFeet = vex.position();
+        vexChargeVelocity = Vec3.ZERO;
+        state.vexChargeEpoch = epoch;
+        // The flight owns the body for its whole duration: no navigation, no inherited velocity, no fall.
+        state.mob.getNavigation().stop();
+        state.mob.setDeltaMovement(Vec3.ZERO);
+        state.mob.fallDistance = 0.0F;
+        journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE,
+                BattleText.name(state.mob), BattleText.name(target)));
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace vex charge launch session={} tick={} uuid={} target={} cost={} "
+                            + "ap={} epoch={} distance={} feet={}", session.sessionId(), ticks, state.mob.getUUID(),
+                    target.getUUID(), cost, state.ap, epoch, vex.position().distanceTo(target.position()),
+                    vex.position());
+        }
+        sendState();
+        return true;
+    }
+
+    /**
+     * Advance the running charge by exactly one real native frame: the slide controller, the native travel and the
+     * goal's own contact branch, in vanilla's own effective order.
+     *
+     * <p>The charge holds the turn ({@link #isBusy()} reports it), so nothing else is planned while it flies. Every
+     * frame re-proves the same facts the launch proved - the session and turn generation, the exact bound opponent
+     * and body, that the very goal object this action launched is still the one installed, both bodies inside the
+     * battlefield - and every frame's own displacement is proved before the body may move. The price is committed
+     * once, by the first legal real displacement; a flight interrupted afterwards keeps it, and a charge refused
+     * before it left its own feet costs nothing.</p>
+     */
+    private void tickVexCharge() {
+        VexChargeCast cast = vexCharge;
+        if (cast == null) return;
+        VexChargeBinding binding = vexChargeBinding;
+        EnemyState state = enemies.get(cast.actorId());
+        if (state == null || binding == null || state.mob != binding.actor()
+                || !(state.mob instanceof net.minecraft.world.entity.monster.Vex vex)) {
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        boolean sameTurn = !ending && !finished && state.mob.isAlive() && !state.mob.isRemoved()
+                && state.mob.level() == level && cast.actorId().toString().equals(queue.current())
+                && cast.epoch() == turnEpoch() && isParticipant(state.mob);
+        LivingEntity target = binding.target();
+        boolean targetHolds = target.isAlive() && !target.isRemoved() && target.level() == level
+                && target.getUUID().equals(cast.targetId()) && isParticipant(target)
+                && opposed(state.mob, target);
+        if (!sameTurn || !targetHolds || vex.getTarget() != target
+                || !VexChargeBridge.stillInstalled(vex, binding.goal())) {
+            // The turn the charge was launched in is over, the opponent left, the native target no longer reads it,
+            // or the goal this action launched is no longer the one installed: give it up at once and hand the turn
+            // back. A charge is never re-aimed at somebody else and never continues on a replacement goal.
+            Tactical.LOGGER.debug("[Tactical] vex charge ended for {}: turn, target or goal no longer holds",
+                    state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        if (motionOwns(state.mob.getUUID())) {
+            // Some forced displacement already owns this body: the charge gives it up and leaves the body exactly
+            // where that other authority really put it.
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        if (cast.expired(ticks)) {
+            Tactical.LOGGER.warn("[Tactical] vex charge did not settle within {} ticks; ending it for {}",
+                    VexChargeCast.MAX_TICKS, state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        if (!cast.tookOff() && state.ap < cast.price()) {
+            // A flight that has not left its own feet yet and cannot pay does not take off, and nothing is charged.
+            Tactical.LOGGER.warn("[Tactical] vex charge became unaffordable for {}; ending it before take-off",
+                    state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        VexChargeBridge.Frame frame = VexChargeBridge.frame(vex, binding.goal(), vexChargeVelocity,
+                vexChargeSink(state, cast, vex, binding));
+        if (vexCharge != cast || vexChargeBinding != binding) return;
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace vex charge frame session={} tick={} uuid={} outcome={} moved={} "
+                            + "refused={} tookOff={} paid={} contact={} landed={}", session.sessionId(), ticks,
+                    state.mob.getUUID(), frame.outcome(), frame.moved(), frame.refused(), cast.tookOff(),
+                    cast.paid(), frame.hurtAttempted(), frame.hurtLanded());
+        }
+        if (frame.outcome() != VexChargeBridge.Outcome.FRAME) {
+            Tactical.LOGGER.warn("[Tactical] ending vex charge of {} after native frame outcome {}",
+                    state.mob.getUUID(), frame.outcome());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        // The native velocity of this frame is the encounter's own command state: the body itself carries none.
+        vexChargeVelocity = frame.velocity();
+        if (!cast.paid() && cast.tookOff()) {
+            // The take-off could not be paid for inside this very frame: the flight is given up at once, the body
+            // goes back to the feet this frame started from, and no contact of it is ever allowed.
+            Tactical.LOGGER.error("[Tactical] vex charge of {} took off without its price; giving it up",
+                    state.mob.getUUID());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        if (cast.hurtAttempted()) {
+            // The one native contact happened: the body converges to the last feet that were really its own alone,
+            // then this charge ends. A real hit keeps the price, a refused one already kept nothing.
+            settleVexCharge(state, cast, frame.hurtLanded());
+            return;
+        }
+        if (frame.refused()) {
+            // The requested sweep was refused: before take-off that is a free refusal, after it the flight is
+            // interrupted but the take-off it already made is never refunded.
+            Tactical.LOGGER.debug("[Tactical] vex charge of {} was refused a real displacement at {}",
+                    state.mob.getUUID(), vex.position());
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, true);
+            handBackVexChargeTurn(cast);
+            return;
+        }
+        if (cast.tookOff() && !vex.isCharging()) {
+            // The native goal stopped continuing on its own (its own target or its charge flag): the flight is over,
+            // what it already paid for is kept, and an interrupted flight is published as one.
+            journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                    BattleText.name(state.mob)));
+            abandonVexCharge(cast, false);
+            handBackVexChargeTurn(cast);
+        }
+    }
+
+    /** The locked opponent of one charge, re-proved from the live world at the one commit and at every frame. */
+    private boolean vexChargeTargetHolds(EnemyState state, LivingEntity locked, UUID expectedTarget) {
+        if (state == null || locked == null || expectedTarget == null) return false;
+        EnemyState live = enemies.get(state.mob.getUUID());
+        if (live == null || live != state) return false;
+        if (!expectedTarget.equals(locked.getUUID())) return false;
+        if (!locked.isAlive() || locked.isRemoved() || locked.level() != level) return false;
+        return isParticipant(locked) && opposed(state.mob, locked);
+    }
+
+    /**
+     * The encounter's own questions about each frame of this flight.
+     *
+     * <p>Asked before vanilla's own move (the real swept body has to pass), after a real displacement (the first is
+     * this charge's take-off and the one commit), before the native contact (only this exact opponent, only a paid
+     * flight, only a real box intersection) and after it (the native call's own return value).</p>
+     */
+    private VexChargeBridge.ChargeSink vexChargeSink(EnemyState state, VexChargeCast cast,
+            net.minecraft.world.entity.monster.Vex vex, VexChargeBinding binding) {
+        return new VexChargeBridge.ChargeSink() {
+            @Override
+            public boolean segmentAllowed(Vec3 from, Vec3 to) {
+                if (!cast.active() || vexCharge != cast) return false;
+                // The whole flight stays inside this charge's own reach from the feet it started at.
+                if (to.distanceTo(binding.startFeet()) > BattleRules.VEX_CHARGE_MAX_RANGE) return false;
+                return vexChargeSweepAllowed(vex, from, to, binding.target());
+            }
+
+            @Override
+            public void displaced(Vec3 from, Vec3 to) {
+                if (!cast.active() || vexCharge != cast) return;
+                if (!cast.tookOff()) {
+                    // The first legal real displacement is the one take-off, and the price is settled in this same
+                    // server tick. Everything the launch proved is re-proved here, once, immediately before the
+                    // deduction - including the very turn and the balance it is paid from.
+                    cast.takeoff(ticks);
+                    int cost = cast.price();
+                    boolean payable = !finished && !ending && vexCharge == cast && cast.active()
+                            && enemies.get(cast.actorId()) == state
+                            && state.mob.isAlive() && !state.mob.isRemoved() && state.mob.level() == level
+                            && BattleManager.findFor(state.mob.getUUID()) == ServerBattle.this
+                            && level.getEntity(state.mob.getUUID()) == state.mob
+                            && isParticipant(state.mob)
+                            && cast.actorId().toString().equals(queue.current()) && cast.epoch() == turnEpoch()
+                            && vex.getTarget() == binding.target()
+                            && VexChargeBridge.stillInstalled(vex, binding.goal())
+                            && vexChargeTargetHolds(state, binding.target(), cast.targetId())
+                            && state.ap >= cost;
+                    if (payable) {
+                        state.ap -= cost;
+                        state.paidActions++;
+                        cast.commit(true);
+                        journal.record("attack", BattleText.translatable(BattleText.KEY_ATTACK_VEX_CHARGE,
+                                BattleText.name(state.mob), BattleText.name(binding.target())));
+                    } else {
+                        // The flight left its feet but can no longer be paid for: it is reported, the balance is never
+                        // pushed below zero, and the body goes back to the exact feet this frame started from - this
+                        // frame's own displacement is undone so no contact of it can ever count.
+                        cast.commit(false);
+                        Tactical.LOGGER.error("[Tactical] vex charge of {} took off without a payable price "
+                                        + "(ap={}, cost={}); restoring its own feet", state.mob.getUUID(), state.ap,
+                                cost);
+                        journal.record("enemy", BattleText.translatable(BattleText.KEY_ENEMY_VEX_CHARGE_CANCELLED,
+                                BattleText.name(state.mob)));
+                        try {
+                            vex.setPos(from.x, from.y, from.z);
+                        } catch (RuntimeException failure) {
+                            Tactical.LOGGER.error("[Tactical] could not restore the feet of an unpaid charge of {}",
+                                    state.mob.getUUID(), failure);
+                        }
+                        return;
+                    }
+                    if (DeveloperTrace.enabled()) {
+                        Tactical.LOGGER.info("[Tactical] dev-trace vex charge take-off session={} tick={} uuid={} "
+                                        + "from={} to={} cost={} ap={} paid={} tookOffTick={}", session.sessionId(),
+                                ticks, state.mob.getUUID(), from, to, cost, state.ap, cast.paid(),
+                                cast.takeoffTick());
+                    }
+                }
+                // The last feet this whole body really held alone: the point a contact converges back to. Only an
+                // endpoint that is outside the opponent's own box is kept, so the memory never contains the contact.
+                LivingEntity locked = binding.target();
+                boolean insideTarget = locked.isAlive() && !locked.isRemoved()
+                        && vex.getBoundingBox().intersects(locked.getBoundingBox());
+                if (!insideTarget) vexChargeLastLegalFeet = to;
+                adoptVexChargeFeet(state, vex, to);
+            }
+
+            @Override
+            public boolean mayHurt(LivingEntity victim) {
+                // One native contact, only by a flight that really paid for it, only against the exact locked
+                // opponent of this charge, only in the very turn and epoch it was launched in, and only while the
+                // two real body boxes really touch.
+                if (!cast.active() || !cast.paid() || vexCharge != cast) return false;
+                if (finished || ending) return false;
+                if (enemies.get(cast.actorId()) != state) return false;
+                if (!state.mob.isAlive() || state.mob.isRemoved() || !isParticipant(state.mob)) return false;
+                if (!cast.actorId().toString().equals(queue.current()) || cast.epoch() != turnEpoch()) return false;
+                if (victim != binding.target()) return false;
+                if (!victim.isAlive() || victim.isRemoved() || victim.level() != level) return false;
+                if (!isParticipant(victim) || !opposed(state.mob, victim)) return false;
+                if (!zone.contains(cellOf(victim))) return false;
+                return vex.getBoundingBox().intersects(victim.getBoundingBox());
+            }
+
+            @Override
+            public void hurt(boolean landed) {
+                cast.contact(landed);
+                if (DeveloperTrace.enabled()) {
+                    Tactical.LOGGER.info("[Tactical] dev-trace vex charge contact session={} tick={} uuid={} "
+                                    + "target={} landed={} feet={}", session.sessionId(), ticks, state.mob.getUUID(),
+                            binding.target().getUUID(), landed, vex.position());
+                }
+            }
+        };
+    }
+
+    /**
+     * Settle the one contact: converge the body, give back everything this flight borrowed, then hand the turn on.
+     *
+     * <p>The damage already happened through vanilla's own {@code doHurtTarget}, so the price it paid for the
+     * take-off is never revisited here. What is left is the authority: the body converges to the last feet that were
+     * really its own alone (the contact is the one moment it may enter the opponent's box), the encounter's cell and
+     * fractional offset are updated to what it really holds, and the native goal, its charge pose and its target are
+     * given back in one place.</p>
+     */
+    private void settleVexCharge(EnemyState state, VexChargeCast cast, boolean landed) {
+        VexChargeBinding binding = vexChargeBinding;
+        net.minecraft.world.entity.monster.Vex vex = binding == null ? null : binding.actor();
+        if (vex != null) convergeVexCharge(state, vex, binding);
+        abandonVexCharge(cast, true);
+        if (DeveloperTrace.enabled()) {
+            Tactical.LOGGER.info("[Tactical] dev-trace vex charge settled session={} tick={} uuid={} landed={} "
+                            + "paid={} feet={} cell={}", session.sessionId(), ticks, state.mob.getUUID(), landed,
+                    cast.paid(), state.mob.position(), state.cell);
+        }
+        sendState();
+        handBackVexChargeTurn(cast);
+    }
+
+    /**
+     * Pull the body back out of the one box it was allowed to enter, and adopt where it really is.
+     *
+     * <p>After a contact the flight may have ended inside the opponent's body. The last feet this charge proved
+     * exclusive are the answer: the body is put back exactly there, and its cell, fractional offset and authoritative
+     * feet are then read from that real position - never from a guess.</p>
+     */
+    private void convergeVexCharge(EnemyState state, net.minecraft.world.entity.monster.Vex vex,
+                                   VexChargeBinding binding) {
+        // Only this exact charge's own body, in its own turn, may be converged here: a body another authority has
+        // already moved is left exactly where that authority really put it.
+        if (state == null || binding == null || vexChargeBinding != binding) return;
+        if (motionOwns(vex.getUUID())) return;
+        Vec3 feet = vex.position();
+        LivingEntity target = binding.target();
+        boolean insideTarget = target.isAlive() && !target.isRemoved()
+                && vex.getBoundingBox().intersects(target.getBoundingBox());
+        boolean insideOther = !level.getEntities(vex, vex.getBoundingBox(), other -> other != target
+                && !other.isSpectator() && other.isAlive()
+                && (other instanceof LivingEntity || other.canBeCollidedWith())).isEmpty();
+        Vec3 candidate = vexChargeLastLegalFeet;
+        if (insideTarget || insideOther || candidate == null) {
+            // The frame that was allowed to enter the opponent's box may not leave the body in it: the last feet that
+            // were really its own alone are re-proved before they are used, and a bounded search of nearby points is
+            // the fallback when that point itself no longer holds.
+            Vec3 rescued = candidate != null && vexChargePointExclusive(vex, candidate)
+                    ? candidate : vexChargeNearestExclusiveFeet(vex, feet);
+            if (rescued != null) {
+                try {
+                    vex.setPos(rescued.x, rescued.y, rescued.z);
+                    vex.setDeltaMovement(Vec3.ZERO);
+                    feet = vex.position();
+                } catch (RuntimeException failure) {
+                    Tactical.LOGGER.error("[Tactical] could not converge the charge of {} to {}", vex.getUUID(),
+                            rescued, failure);
+                }
+            } else {
+                // Nothing provable was found: the body keeps the place it really has and the anomaly is reported, so
+                // a released unit is never silently left sharing a box with somebody else.
+                Tactical.LOGGER.error("[Tactical] no exclusive feet found for the settled charge of {} at {}",
+                        vex.getUUID(), feet);
+            }
+        }
+        adoptVexChargeFeet(state, vex, feet);
+    }
+
+    /** Whether that whole body at those feet is alone: loaded, inside the battlefield, no block, no hazard, no body. */
+    private boolean vexChargePointExclusive(net.minecraft.world.entity.monster.Vex vex, Vec3 feet) {
+        AABB box = BodyGeometry.bodyAt(vex, feet);
+        if (box == null) return false;
+        if (box.minY < level.getMinBuildHeight() || box.maxY > level.getMaxBuildHeight()) return false;
+        if (!level.getWorldBorder().isWithinBounds(box)) return false;
+        if (!BodyGeometry.loaded(level, box)) return false;
+        if (!BodyGeometry.boxInsideZone(box, zone::contains)) return false;
+        if (!blockCollisionsEmpty(vex, box)) return false;
+        if (BodyGeometry.wetted(level, box)) return false;
+        if (BodyGeometry.hazardous(level, box)) return false;
+        return level.getEntities(vex, box, other -> !other.isSpectator() && other.isAlive()
+                && (other instanceof LivingEntity || other.canBeCollidedWith())).isEmpty();
+    }
+
+    /** The nearest real point of that body around those feet where it would really be alone, or null. */
+    private Vec3 vexChargeNearestExclusiveFeet(net.minecraft.world.entity.monster.Vex vex, Vec3 feet) {
+        double[] offsets = {0.5D, -0.5D, 1.0D, -1.0D, 0.25D, -0.25D};
+        for (double offset : offsets) {
+            for (double dy : new double[]{0.0D, 0.5D, -0.5D}) {
+                Vec3 candidate = feet.add(offset, dy, offset);
+                if (vexChargePointExclusive(vex, candidate)) return candidate;
+                candidate = feet.add(offset, dy, -offset);
+                if (vexChargePointExclusive(vex, candidate)) return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** Keep this encounter's cell, fractional offset and authoritative feet in step with the body's real position. */
+    private void adoptVexChargeFeet(EnemyState state, net.minecraft.world.entity.monster.Vex vex, Vec3 feet) {
+        if (state == null || feet == null) return;
+        GridPos cell = new GridPos(Mth.floor(feet.x), Mth.floor(feet.y + 1.0E-6D), Mth.floor(feet.z));
+        if (zone.contains(cell)) state.cell = cell;
+        state.airOffset = feet.subtract(centerOf(state.cell));
+        retainFeet(vex.getUUID(), feet);
+    }
+
+    /**
+     * Hand the turn back on, but only when it is still this charge's own turn.
+     *
+     * <p>A listener inside the native contact may have ended the encounter or moved the queue past this actor before
+     * the frame returned, and giving a charge up must never consume the next actor's own turn.</p>
+     */
+    private void handBackVexChargeTurn(VexChargeCast cast) {
+        if (cast == null || finished || ending) return;
+        if (cast.epoch() != turnEpoch()) return;
+        if (!cast.actorId().toString().equals(queue.current())) return;
+        advanceTurn();
+    }
+
+    /**
+     * Give this flight up: movement first, goal second, target third.
+     *
+     * <p>Everything this charge borrowed is returned in one place and in one order: the slide controller is stopped
+     * where the body really is and its accumulated velocity cleared, the native goal is stopped (which is exactly
+     * what clears its own charge pose and sound state), and the target it wrote goes back only when the body still
+     * holds that very target. A charge that really took off was already paid for and is never refunded; one that
+     * never left its feet owes nothing.</p>
+     */
+    private void abandonVexCharge(VexChargeCast cast, boolean discardFlight) {
+        if (cast == null || vexCharge != cast) return;
+        VexChargeBinding binding = vexChargeBinding;
+        vexCharge = null;
+        vexChargeBinding = null;
+        vexChargeLastLegalFeet = null;
+        vexChargeVelocity = Vec3.ZERO;
+        cast.end();
+        net.minecraft.world.entity.monster.Vex actor = binding == null ? null : binding.actor();
+        if (actor == null) return;
+        try {
+            VexChargeBridge.releaseMovement(actor);
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not release the charge movement of {}", actor.getUUID(), failure);
+        }
+        try {
+            VexChargeBridge.stop(actor, binding.goal());
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] the native charge goal of {} failed to stop", actor.getUUID(), failure);
+        }
+        try {
+            if (actor.getTarget() == binding.target()) actor.setTarget(binding.previousTarget());
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not give the target of {} back after its charge",
+                    actor.getUUID(), failure);
+        }
+        if (DeveloperTrace.enabled() && discardFlight) {
+            Tactical.LOGGER.info("[Tactical] dev-trace vex charge released session={} tick={} uuid={}",
+                    session.sessionId(), ticks, actor.getUUID());
+        }
+    }
+
+    /** End this encounter's charge for that exact body, wherever the exit came from. */
+    private void dropVexChargeFor(Mob actor) {
+        VexChargeCast cast = vexCharge;
+        if (cast == null || actor == null) return;
+        VexChargeBinding binding = vexChargeBinding;
+        if (binding != null && binding.actor() != actor) return;
+        if (binding == null && !cast.actorId().equals(actor.getUUID())) return;
+        abandonVexCharge(cast, true);
+    }
+
+    /** End the running charge using whatever object this encounter still holds. */
+    private void dropVexChargeOnExit() {
+        VexChargeCast cast = vexCharge;
+        if (cast == null) return;
+        abandonVexCharge(cast, true);
+    }
+
+    /**
+     * The one commit point for admission: a wild vex may already be mid-charge with a slide command of its own.
+     *
+     * <p>From here until release this encounter owns that body's charge pose, its wanted point and its velocity, so
+     * they are taken out of the entity at admission exactly as a body that never charged would hold them.</p>
+     */
+    private void installVexChargeState(EnemyState state) {
+        if (state == null || state.mob.getType() != EntityType.VEX) return;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Vex vex)) return;
+        try {
+            if (vex.isCharging()) vex.setIsCharging(false);
+            VexChargeBridge.releaseMovement(vex);
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not take a charge out of an admitted vex {}", vex.getUUID(),
+                    failure);
+        }
+    }
+
+    /** Give a released body back to its own vanilla tick and drop every transient of this family. */
+    private void releaseVexChargeState(EnemyState state) {
+        if (state == null) return;
+        dropVexChargeFor(state.mob);
+        if (state.mob.getType() != EntityType.VEX) return;
+        if (!(state.mob instanceof net.minecraft.world.entity.monster.Vex vex)) return;
+        try {
+            if (vex.isCharging()) vex.setIsCharging(false);
+            VexChargeBridge.releaseMovement(vex);
+        } catch (RuntimeException failure) {
+            Tactical.LOGGER.error("[Tactical] could not clear the charge state of {}", vex.getUUID(), failure);
+        }
+    }
+
     /**
      * One elder guardian's own fatigue pulse, on its own turn start only.
      *
@@ -9042,6 +11354,12 @@ public final class ServerBattle {
             public int guardianBeamCost() { return ServerBattle.this.guardianBeamCost(state); }
             public boolean guardianBeamReady() { return ServerBattle.this.guardianBeamReady(state); }
             public boolean guardianBeam() { return ServerBattle.this.startGuardianBeam(state); }
+            public int evokerFangsCost() { return ServerBattle.this.evokerFangsCost(state); }
+            public boolean evokerFangsReady() { return ServerBattle.this.evokerFangsReady(state); }
+            public int evokerSummonCost() { return ServerBattle.this.evokerSummonCost(state); }
+            public boolean evokerSummonReady() { return ServerBattle.this.evokerSummonReady(state); }
+            public int vexChargeCost() { return ServerBattle.this.vexChargeCost(state); }
+            public boolean vexChargeReady() { return ServerBattle.this.vexChargeReady(state); }
             public boolean canLeap() { return spiderCanLeap(state); }
             public int leapCost() { return spiderLeapCost(state); }
             public int meleeCost() { return mobMeleeCost(state); }
@@ -9272,6 +11590,56 @@ public final class ServerBattle {
                native hits in vanilla's order. Nothing is charged here: the price is committed once, at settlement,
                and only for a real hit. The beam owns the turn until it hands it back itself. */
             if (!startGuardianBeam(enemy)) advanceTurn();
+            return;
+        }
+        if (action.kind() == AiAction.Kind.EVOKER_SUMMON_VEX) {
+            String summonActor = enemy.mob.getUUID().toString();
+            long summonEpoch = turnEpoch();
+            /* One native vex summon. The server re-proves the locked opponent, the ground the body really stands on,
+               the free hostile seat, the captured native goal and the frozen quote, then starts that body's own summon
+               goal - a target set through the native setter and the native warmup. Nothing is charged here: the price
+               is committed once, at the moment the release really registers at least one child, and a release that
+               registers none charges nothing. Every child it really produced is admitted through the one roster
+               transaction and leaves the turn with its own seat and its own resources. */
+            if (!startEvokerSummon(enemy)
+                    && !finished && !ending && summonActor.equals(queue.current()) && summonEpoch == turnEpoch()) {
+                // Only this very actor's own turn is spent: a launch that a synchronous callback interrupted must
+                // not consume the next unit's action.
+                advanceTurn();
+            }
+            return;
+        }
+        if (action.kind() == AiAction.Kind.EVOKER_FANGS) {
+            String fangActor = enemy.mob.getUUID().toString();
+            long fangEpoch = turnEpoch();
+            /* One native fang cast. The same shape: the server re-proves the locked opponent, the ground the body
+               really stands on, the loaded spell area, the captured native goal and the frozen quote, then starts
+               that body's own spell goal - a target set through the native setter and the native warmup. Nothing is
+               charged here: the price is committed once, at the moment the release really places at least one fang,
+               and a release that places none charges nothing. The cast owns the turn until the fangs it placed are
+               gone. */
+            if (!startEvokerFangs(enemy)
+                    && !finished && !ending && fangActor.equals(queue.current()) && fangEpoch == turnEpoch()) {
+                // Only this very actor's own turn is spent: a launch that a synchronous callback interrupted must
+                // not consume the next unit's action.
+                advanceTurn();
+            }
+            return;
+        }
+        if (action.kind() == AiAction.Kind.VEX_CHARGE) {
+            String chargeActor = enemy.mob.getUUID().toString();
+            long chargeEpoch = turnEpoch();
+            /* One native vex charge. The server re-proves the locked opponent, the charge band, both bodies' place in
+               this battlefield, the open channel to the first contact point, the captured native goal and the frozen
+               quote, then starts that body's own charge goal. Nothing is charged here: the price is committed once, by
+               the first legal real displacement of the flight, and a charge refused before it left its feet costs
+               nothing. The charge owns the turn until it settles or is given up. */
+            if (!startVexCharge(enemy)
+                    && !finished && !ending && chargeActor.equals(queue.current()) && chargeEpoch == turnEpoch()) {
+                // Only this very actor's own turn is spent: a launch that a callback interrupted must not consume
+                // the next unit's action.
+                advanceTurn();
+            }
             return;
         }
         if (targetedAction(action.kind()) && targetLost(enemy)) {
@@ -10087,6 +12455,10 @@ public final class ServerBattle {
                     releaseGuardianState(departed);
                     releaseShulkerState(departed);
                     releaseBreezeState(departed);
+                    // A departed caster's cast ends here, while its roster entry still exists: the authority of
+                    // every fang it placed is withdrawn before any of those entities is removed.
+                    releaseEvokerState(departed);
+                    releaseVexChargeState(departed);
                     ai.remove(departed.mob);
                     // A departed unit gives up its ownership claim, but only this encounter's: another
                     // encounter's identical UUID or a same-UUID respawn must keep its own routing.
@@ -12687,6 +15059,8 @@ public final class ServerBattle {
          * in real time, another unit acting or reopening a menu can never make a drink available again.</p>
          */
         int ownTurns;
+        /** The turn epoch this body last launched a charge in: one charge per own turn. */
+        long vexChargeEpoch;
         /** This witch's own shared drink cooldown; one instance per unit, never shared between witches. */
         WitchDrinkCooldown drink = new WitchDrinkCooldown(3);
         /** A drink this witch had already started when the encounter admitted her, still to be paid for. */

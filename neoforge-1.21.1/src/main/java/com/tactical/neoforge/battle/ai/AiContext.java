@@ -150,6 +150,44 @@ public interface AiContext {
      */
     default List<GridPos> breezeSlide() { return List.of(); }
 
+    /** Whether the current Evoker may begin a native fang cast against its locked opponent. */
+    default boolean evokerFangsReady() { return false; }
+
+    /**
+     * Quoted price of one native fang cast this own turn, or 0 for a body whose real spell goal cannot be reached.
+     *
+     * <p>The same frozen number the encounter re-checks at launch and at release, so planning and settlement can
+     * never disagree about what one cast costs.</p>
+     */
+    default int evokerFangsCost() { return 0; }
+
+    /**
+     * Whether this Evoker may begin a native vex summon right now.
+     *
+     * <p>Every gate at one moment: the exact family with a captured native summon goal, a body standing on its own
+     * floor, the acting turn with nothing in flight, no cast already running, a free hostile slot in this encounter,
+     * no living batch of its own still standing, an affordable frozen quote and a live opposed opponent. A refused
+     * answer leaves the world exactly as it was.</p>
+     */
+    default boolean evokerSummonReady() { return false; }
+
+    /** Quoted price of one native vex summon this own turn, or 0 for a body whose summon goal cannot be reached. */
+    default int evokerSummonCost() { return 0; }
+
+    /**
+     * Whether this exact vex may begin its one native charge right now.
+     *
+     * <p>Every gate at one moment: the exact vanilla vex type with a captured native charge goal, the acting turn
+     * with nothing in flight, no charge of its own already running, this own turn's one-charge quota still unused,
+     * an affordable frozen quote, a locked opposed opponent at more than two and at most eight blocks of real
+     * distance, and a whole body that can really reach the first contact point through open air. A refused answer
+     * leaves the world exactly as it was.</p>
+     */
+    default boolean vexChargeReady() { return false; }
+
+    /** Quoted price of one vex charge this own turn, or 0 for a body whose charge goal cannot be reached. */
+    default int vexChargeCost() { return 0; }
+
     /**
      * One native teleport as this own turn's action.
      *

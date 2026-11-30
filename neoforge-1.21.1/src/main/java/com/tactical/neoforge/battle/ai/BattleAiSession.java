@@ -126,6 +126,9 @@ public final class BattleAiSession {
             case SLIME_HOP -> throw new IllegalArgumentException("Battle owner must animate SLIME_HOP; a hop is ordinary movement, never an instant attack");
             case GUARDIAN_SWIM -> throw new IllegalArgumentException("Battle owner must animate GUARDIAN_SWIM; a water route is ordinary movement, never an instant attack");
             case GUARDIAN_BEAM -> throw new IllegalArgumentException("Battle owner must own GUARDIAN_BEAM's native goal; a charged beam is never an instant attack");
+            case EVOKER_FANGS -> throw new IllegalArgumentException("Battle owner must drive the EVOKER_FANGS native goal across ticks");
+            case EVOKER_SUMMON_VEX -> throw new IllegalArgumentException("Battle owner must drive the EVOKER_SUMMON_VEX native goal across ticks and admit its real children");
+            case VEX_CHARGE -> throw new IllegalArgumentException("Battle owner must drive the VEX_CHARGE native goal frame by frame");
             case BREEZE_JUMP -> throw new IllegalArgumentException("Battle owner must animate BREEZE_JUMP; a native arc is never an instant attack");
             case MELEE -> context.attackPlayer();
             case RANGED -> context.rangedAttackPlayer();
@@ -356,6 +359,38 @@ public final class BattleAiSession {
             // body whose water or sight changed cannot retry the same launch on every tick of its own turn.
             Tactical.LOGGER.debug("[Tactical] AI guardian beam rejected for {}: no policy, no affordable quote or a "
                     + "shot the live world no longer allows", context.actor().getUUID());
+            return AiAction.endTurn();
+        }
+        if (action.kind() == AiAction.Kind.EVOKER_FANGS
+                && (context.evokerFangsCost() <= 0 || context.ap() < context.evokerFangsCost()
+                || !context.evokerFangsReady())) {
+            // No captured native goal, no price, a price the unit cannot pay, or a cast every live gate refuses:
+            // refused here, before the native goal is touched and before anything is charged. The turn is spent
+            // either way, so a body whose target or ground changed cannot retry the same launch every tick.
+            Tactical.LOGGER.debug("[Tactical] AI evoker fang cast rejected for {}: no goal, no affordable quote or a "
+                    + "cast the live world no longer allows", context.actor().getUUID());
+            return AiAction.endTurn();
+        }
+        if (action.kind() == AiAction.Kind.EVOKER_SUMMON_VEX
+                && (context.evokerSummonCost() <= 0 || context.ap() < context.evokerSummonCost()
+                || !context.evokerSummonReady())) {
+            // No captured native summon goal, no price, a price the unit cannot pay, no free slot for a child, or a
+            // summon every live gate refuses: refused here, before the native goal is touched and before anything is
+            // charged. The turn is spent either way, so a body whose ground or opponent changed cannot retry the same
+            // launch on every tick of its own turn.
+            Tactical.LOGGER.debug("[Tactical] AI evoker summon rejected for {}: no goal, no room, no affordable quote "
+                    + "or a summon the live world no longer allows", context.actor().getUUID());
+            return AiAction.endTurn();
+        }
+        if (action.kind() == AiAction.Kind.VEX_CHARGE
+                && (context.vexChargeCost() <= 0 || context.ap() < context.vexChargeCost()
+                || !context.vexChargeReady())) {
+            // No captured native charge goal, no price, a price the unit cannot pay, an already used quota, or a
+            // charge every live gate refuses: refused here, before the native goal is touched and before anything is
+            // charged. The turn is spent either way, so a body whose opponent or air changed cannot retry the same
+            // launch every tick of its own turn.
+            Tactical.LOGGER.debug("[Tactical] AI vex charge rejected for {}: no goal, no affordable quote or a charge "
+                    + "the live world no longer allows", context.actor().getUUID());
             return AiAction.endTurn();
         }
         if (action.kind() == AiAction.Kind.SLIME_CONTACT

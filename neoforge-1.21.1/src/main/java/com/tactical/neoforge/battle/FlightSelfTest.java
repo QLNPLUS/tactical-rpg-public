@@ -9,6 +9,7 @@ import com.tactical.neoforge.battle.ai.BattleAiSession;
 import com.tactical.neoforge.battle.ai.GenericMeleeAi;
 import com.tactical.neoforge.battle.ai.PhantomTacticalAi;
 import com.tactical.neoforge.battle.ai.TacticalAiRegistry;
+import com.tactical.neoforge.battle.ai.VexTacticalAi;
 import com.tactical.neoforge.network.BattleStatePacket;
 import com.tactical.neoforge.network.BattleLogPacket;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -173,9 +174,16 @@ public final class FlightSelfTest {
     private static void checkPhysicalGeometry() {
         require(AerialMovement.supports(phantom) && TacticalAiRegistry.create(phantom) instanceof PhantomTacticalAi,
                 "actual vanilla phantom uses flying policy and exact adapter");
+        // An exact vanilla vex now has its own charge adapter, while a flying body with no registration of its own
+        // still keeps the generic fallback: the aerial policy is broader than the exact-type adapter table.
         var vex = EntityType.VEX.create(level);
-        require(vex != null && AerialMovement.supports(vex) && TacticalAiRegistry.create(vex) instanceof GenericMeleeAi,
-                "other flying types keep generic fallback, not phantom dive adapter");
+        require(vex != null && AerialMovement.supports(vex)
+                        && TacticalAiRegistry.create(vex) instanceof VexTacticalAi,
+                "an exact vanilla vex uses its own charge adapter and keeps the flying policy");
+        var ghast = EntityType.GHAST.create(level);
+        require(ghast != null && AerialMovement.supports(ghast)
+                        && TacticalAiRegistry.create(ghast) instanceof GenericMeleeAi,
+                "other flying types keep the generic fallback, not a borrowed charge adapter");
         require(AerialMovement.findNearestClearAir(level, phantom, ignored -> false, ignored -> true).orElseThrow().equals(home),
                 "air deployment needs no floor and preserves fractional altitude");
         Vec3 from = home, to = home.add(2, 0, 0);
